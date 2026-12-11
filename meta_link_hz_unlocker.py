@@ -37,7 +37,7 @@ else:
     winreg = None  # type: ignore
 
 
-APP_TITLE = "UnLinked — Meta Horizon Link Refresh Rate Unlocker"
+APP_TITLE = "UnLinked"
 REMOTE_HEADSET_KEY = r"Software\Oculus\RemoteHeadset"
 OCULUS_HKLM_KEY = r"Software\Oculus"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -159,7 +159,7 @@ PRESETS: dict[str, Preset] = {
     "q1-104-locked": Preset(
         key="q1-104-locked",
         headset_family="quest1",
-        label="Quest 1 — 104 Hz Low-Latency",
+        label="Quest 1 - 104 Hz low latency",
         description="104 Hz balanced for SD835 decoder headroom (110 Mbps AVC, 2352px, DBR off)",
         hz=104,
         bitrate=110,
@@ -175,7 +175,7 @@ PRESETS: dict[str, Preset] = {
     "q1-104-hq": Preset(
         key="q1-104-hq",
         headset_family="quest1",
-        label="Quest 1 — 104 Hz High Quality",
+        label="Quest 1 - 104 Hz high quality",
         description="104 Hz higher clarity (130 Mbps AVC, 2560px, DBR off)",
         hz=104,
         bitrate=130,
@@ -191,7 +191,7 @@ PRESETS: dict[str, Preset] = {
     "q1-90": Preset(
         key="q1-90",
         headset_family="quest1",
-        label="Quest 1 — 90 Hz Native Width",
+        label="Quest 1 - 90 Hz native width",
         description="90 Hz native encode width (150 Mbps AVC, 2880px, DBR off)",
         hz=90,
         bitrate=150,
@@ -207,7 +207,7 @@ PRESETS: dict[str, Preset] = {
     "q2-120": Preset(
         key="q2-120",
         headset_family="quest2",
-        label="Quest 2 / Pro / 3S — 120 Hz Low-Latency",
+        label="Quest 2 / Pro / 3S - 120 Hz low latency",
         description="120 Hz USB Link (300 Mbps AVC, 3664px, DBR off)",
         hz=120,
         bitrate=300,
@@ -223,7 +223,7 @@ PRESETS: dict[str, Preset] = {
     "q3-144": Preset(
         key="q3-144",
         headset_family="quest3",
-        label="Quest 3 — 144 Hz Uncompressed (ADB)",
+        label="Quest 3 - 144 Hz uncompressed (ADB)",
         description="144 Hz full pixel pipeline (350 Mbps AVC, 3680px)",
         hz=144,
         bitrate=350,
@@ -239,7 +239,7 @@ PRESETS: dict[str, Preset] = {
     "q3-208": Preset(
         key="q3-208",
         headset_family="quest3",
-        label="Quest 3 — 208 Hz Uncompressed Max (ADB)",
+        label="Quest 3 - 208 Hz uncompressed max (ADB)",
         description="Maximum uncompressed Quest 3 mode (250 Mbps AVC, 2880px)",
         hz=208,
         bitrate=250,
@@ -255,7 +255,7 @@ PRESETS: dict[str, Preset] = {
     "q3-240": Preset(
         key="q3-240",
         headset_family="quest3",
-        label="Quest 3 — 240 Hz Display-Scaled (ADB)",
+        label="Quest 3 - 240 Hz display-scaled (ADB)",
         description="240 Hz with forceDisplayScaling=1 (220 Mbps AVC, 2560px)",
         hz=240,
         bitrate=220,
@@ -271,7 +271,7 @@ PRESETS: dict[str, Preset] = {
     "stock": Preset(
         key="stock",
         headset_family="quest1",
-        label="Stock — Restore Meta Horizon Link Defaults",
+        label="Stock - restore Meta Horizon Link defaults",
         description="Removes custom registry overrides and restores defaults",
         hz=None,
         bitrate=None,
@@ -1375,6 +1375,32 @@ def make_web_handler(state: dict[str, Any]):
                 self.end_headers()
                 self.wfile.write(data)
                 return
+            if path == "/icon.png":
+                icon_file = os.path.join(SCRIPT_DIR, "assets", "icon.png")
+                if not os.path.isfile(icon_file):
+                    self.send_error(404)
+                    return
+                with open(icon_file, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if path == "/favicon.ico":
+                ico_file = os.path.join(SCRIPT_DIR, "assets", "icon.ico")
+                if not os.path.isfile(ico_file):
+                    self.send_error(404)
+                    return
+                with open(ico_file, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/x-icon")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if path == "/api/status":
                 state["last_ping"] = time.monotonic()
                 state["connected_once"] = True
@@ -1684,7 +1710,7 @@ def launch_tk_gui(asar_path: str, adb_path: str | None) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="UnLinked — Universal Meta Horizon Link Refresh Rate Unlocker & Telemetry Tool."
+        description="UnLinked - Universal Meta Horizon Link refresh rate unlocker and telemetry tool."
     )
     p.add_argument("--gui", action="store_true", help="Launch desktop web GUI (default when no flags given)")
     p.add_argument("--tk-gui", action="store_true", help="Launch fallback Tkinter GUI")
