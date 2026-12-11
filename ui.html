@@ -1,0 +1,997 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UnLinked</title>
+  <style>
+    :root {
+      --bg: #111214;
+      --panel: #18191c;
+      --ctrl: #222428;
+      --ctrl-hover: #2a2d33;
+      --border: #2b2d33;
+      --border-strong: #3a3d45;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --accent: #2f6feb;
+      --accent-hover: #3879f5;
+      --ok: #2ea043;
+      --warn: #d29922;
+      --err: #da3633;
+      --radius: 6px;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .app {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 16px 20px 24px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .title-group {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+    .title-group h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .version {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: Consolas, monospace;
+    }
+    .status-strip {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .stat-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #6b7280;
+    }
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.err { background: var(--err); }
+
+    .tabs {
+      display: flex;
+      gap: 4px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      margin-bottom: -1px;
+    }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active {
+      color: var(--text);
+      border-bottom-color: var(--accent);
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      margin-bottom: 12px;
+    }
+    .panel-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .section-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .headset-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    @media (max-width: 680px) { .headset-row { grid-template-columns: 1fr; } }
+    .hs-btn {
+      text-align: left;
+      background: var(--ctrl);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 12px;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .hs-btn:hover { background: var(--ctrl-hover); border-color: var(--border-strong); }
+    .hs-btn.selected {
+      background: #1c2638;
+      border-color: var(--accent);
+    }
+    .hs-btn strong { display: block; font-size: 13px; font-weight: 600; }
+    .hs-btn span { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+    .hz-bar {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .hz-btn {
+      padding: 6px 12px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--ctrl);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .hz-btn:hover { background: var(--ctrl-hover); border-color: var(--border-strong); }
+    .hz-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .slider-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    input[type="range"] {
+      flex: 1;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .hz-num-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: var(--ctrl);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      padding: 4px 8px;
+    }
+    .hz-num-wrap input {
+      width: 48px;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 600;
+      text-align: right;
+      outline: none;
+    }
+    .hz-num-wrap span { font-size: 12px; color: var(--muted); }
+
+    .tech-note {
+      font-size: 12px;
+      color: var(--muted);
+      padding: 6px 10px;
+      background: #141518;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin-bottom: 10px;
+      display: none;
+    }
+    .tech-note.show { display: block; }
+    .tech-note.warn { color: #e3b341; border-color: rgba(210, 153, 34, 0.35); }
+
+    .seg-bar {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      background: #121316;
+      padding: 3px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      margin-bottom: 10px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .seg-btn.active { background: var(--ctrl-hover); color: var(--text); }
+
+    .chk-row {
+      display: flex;
+      gap: 20px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+    }
+    .chk-row label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      color: var(--text);
+    }
+    input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    details {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin-bottom: 12px;
+    }
+    details summary {
+      padding: 10px 16px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 12.5px;
+      color: var(--muted);
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+    }
+    details[open] summary {
+      color: var(--text);
+      border-bottom: 1px solid var(--border);
+    }
+    .adv-grid {
+      padding: 12px 16px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    @media (max-width: 680px) { .adv-grid { grid-template-columns: 1fr; } }
+    .field label {
+      display: block;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .field input, .field select {
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border-strong);
+      background: var(--ctrl);
+      color: var(--text);
+      font-size: 12.5px;
+    }
+    .adv-checks {
+      padding: 0 16px 12px;
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .adv-checks label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      border: 1px solid var(--border-strong);
+      background: var(--ctrl);
+      color: var(--text);
+      padding: 7px 14px;
+      border-radius: var(--radius);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--ctrl-hover); }
+    .btn:disabled { opacity: 0.5; cursor: wait; }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      padding: 8px 18px;
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-sm { padding: 4px 10px; font-size: 12px; }
+
+    .msg-strip {
+      margin-top: 12px;
+      padding: 9px 12px;
+      border-radius: var(--radius);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      display: none;
+    }
+    .msg-strip.show { display: block; }
+    .msg-strip.ok { border-color: rgba(46, 160, 67, 0.5); }
+    .msg-strip.err { border-color: rgba(218, 54, 51, 0.55); }
+    .msg-strip ul { margin: 5px 0 0 16px; padding: 0; color: var(--muted); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin: 10px 0 14px;
+    }
+    .kpi {
+      background: #141518;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 9px 11px;
+    }
+    .kpi .k-label { font-size: 11px; color: var(--muted); }
+    .kpi .k-val { font-size: 15px; font-weight: 600; margin-top: 2px; font-family: Consolas, monospace; }
+
+    .bar-wrap { margin-bottom: 10px; }
+    .bar-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      margin-bottom: 4px;
+    }
+    .bar-track {
+      position: relative;
+      height: 11px;
+      background: #111214;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      overflow: hidden;
+    }
+    .bar-fill { height: 100%; }
+    .budget-marker {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: #e5e7eb;
+    }
+    .verdict {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .verdict.warn { color: #e3b341; }
+    .verdict.ok { color: #56d364; }
+
+    pre.log-box {
+      background: #0d0e10;
+      border: none;
+      border-top: 1px solid var(--border);
+      margin: 0;
+      padding: 10px 14px;
+      font-family: Consolas, monospace;
+      font-size: 11.5px;
+      color: #c9d1d9;
+      max-height: 220px;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+    code {
+      font-family: Consolas, monospace;
+      font-size: 11.5px;
+      background: #121316;
+      padding: 1px 5px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="title-group">
+        <h1>UnLinked</h1>
+        <span class="version">v2.0</span>
+      </div>
+      <div class="status-strip">
+        <span class="stat-item"><span class="dot" id="dot-adb"></span><span id="pill-adb">ADB: checking</span></span>
+        <span class="stat-item"><span class="dot" id="dot-svc"></span><span id="pill-svc">OVRService: ...</span></span>
+        <span class="stat-item"><span class="dot" id="dot-ui"></span><span id="pill-ui">UI: ...</span></span>
+      </div>
+    </header>
+
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="general">General</button>
+      <button class="tab-btn" data-tab="diag">Diagnostics</button>
+      <button class="tab-btn" data-tab="tools">Tools</button>
+    </nav>
+
+    <!-- TAB 1: GENERAL -->
+    <section id="tab-general" class="tab-pane active">
+      <div class="panel">
+        <div class="panel-row">
+          <span class="section-label">Headset</span>
+          <button class="btn btn-sm" id="btn-detect">Detect ADB</button>
+        </div>
+        <div class="headset-row">
+          <button class="hs-btn selected" data-family="quest1">
+            <strong>Quest 1</strong>
+            <span>72 / 90 / 104 Hz</span>
+          </button>
+          <button class="hs-btn" data-family="quest2">
+            <strong>Quest 2 / Pro / 3S</strong>
+            <span>72 / 90 / 120 Hz</span>
+          </button>
+          <button class="hs-btn" data-family="quest3">
+            <strong>Quest 3</strong>
+            <span>144 / 208 / 240 Hz (ADB)</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-row">
+          <span class="section-label">Refresh Rate &amp; Profile</span>
+        </div>
+
+        <div class="hz-bar" id="hz-pills"></div>
+
+        <div class="slider-row">
+          <input type="range" id="hz-slider" min="60" max="240" value="104" />
+          <div class="hz-num-wrap">
+            <input type="number" id="hz-num" min="60" max="240" value="104" />
+            <span>Hz</span>
+          </div>
+        </div>
+
+        <div class="tech-note" id="mode-note"></div>
+
+        <div class="seg-bar" id="quality-seg">
+          <button class="seg-btn active" data-mode="locked">Low Latency</button>
+          <button class="seg-btn" data-mode="hq">High Quality</button>
+          <button class="seg-btn" data-mode="custom">Custom</button>
+        </div>
+
+        <div class="chk-row">
+          <label><input type="checkbox" id="chk-patch-ui" checked /> Patch Meta Horizon UI (app.asar V2)</label>
+          <label><input type="checkbox" id="chk-adb" checked /> Apply via ADB</label>
+        </div>
+      </div>
+
+      <details id="adv-box">
+        <summary>
+          <span>Advanced</span>
+          <span id="adv-summary" style="font-weight:400;"></span>
+        </summary>
+        <div class="adv-grid">
+          <div class="field">
+            <label for="inp-bitrate">Bitrate (Mbps)</label>
+            <input type="number" id="inp-bitrate" min="20" max="960" value="110" />
+          </div>
+          <div class="field">
+            <label for="inp-width">Encode Width (px, 0 = auto)</label>
+            <input type="number" id="inp-width" min="0" max="4096" step="16" value="2352" />
+          </div>
+          <div class="field">
+            <label for="inp-codec">Codec</label>
+            <select id="inp-codec">
+              <option value="0" selected>AVC (H.264)</option>
+              <option value="1">HEVC (H.265)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="inp-slices">Slices</label>
+            <select id="inp-slices">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+              <option value="5" selected>5</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="inp-scaling">Quest 3 ADB Scaling</label>
+            <select id="inp-scaling">
+              <option value="auto" selected>Auto (&le;208 Off, &gt;208 On)</option>
+              <option value="off">Off (Uncompressed)</option>
+              <option value="on">On (Display-Scaled)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="inp-ui-rates">UI Refresh List (Hz)</label>
+            <input type="text" id="inp-ui-rates" value="90, 104" />
+          </div>
+        </div>
+        <div class="adv-checks">
+          <label><input type="checkbox" id="chk-asw" checked /> Disable ASW</label>
+          <label><input type="checkbox" id="chk-restart" checked /> Restart OVRService</label>
+        </div>
+      </details>
+
+      <div class="actions">
+        <button class="btn" id="btn-reset">Reset to Stock</button>
+        <button class="btn btn-primary" id="btn-apply">Apply &amp; Restart</button>
+      </div>
+
+      <div class="msg-strip" id="apply-toast">
+        <strong id="toast-title"></strong>
+        <ul id="toast-list"></ul>
+      </div>
+    </section>
+
+    <!-- TAB 2: DIAGNOSTICS -->
+    <section id="tab-diag" class="tab-pane">
+      <div class="panel">
+        <div class="panel-row">
+          <span class="section-label">Latest XRStreaming Session Telemetry</span>
+          <button class="btn btn-sm" id="btn-diagnose">Analyze Log</button>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="k-label">Target / Budget</div>
+            <div class="k-val" id="kpi-fps">-</div>
+          </div>
+          <div class="kpi">
+            <div class="k-label">Stream</div>
+            <div class="k-val" id="kpi-stream">-</div>
+          </div>
+          <div class="kpi">
+            <div class="k-label">Glitches / Dropped</div>
+            <div class="k-val" id="kpi-drops">-</div>
+          </div>
+        </div>
+
+        <div class="bar-wrap">
+          <div class="bar-head">
+            <span>Encode (NVENC)</span>
+            <span id="lbl-enc">-</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" id="bar-enc" style="width:0%; background:#2f6feb;"></div>
+            <div class="budget-marker" id="mk-enc" style="left:60%;"></div>
+          </div>
+        </div>
+
+        <div class="bar-wrap">
+          <div class="bar-head">
+            <span>Transfer</span>
+            <span id="lbl-tx">-</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" id="bar-tx" style="width:0%; background:#38bdf8;"></div>
+            <div class="budget-marker" id="mk-tx" style="left:60%;"></div>
+          </div>
+        </div>
+
+        <div class="bar-wrap">
+          <div class="bar-head">
+            <span>Decode (Headset)</span>
+            <span id="lbl-dec">-</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" id="bar-dec" style="width:0%; background:#2ea043;"></div>
+            <div class="budget-marker" id="mk-dec" style="left:60%;"></div>
+          </div>
+        </div>
+
+        <div class="verdict" id="diag-verdict">Click "Analyze Log" to inspect the latest OVRService session.</div>
+      </div>
+    </section>
+
+    <!-- TAB 3: TOOLS -->
+    <section id="tab-tools" class="tab-pane">
+      <div class="panel">
+        <div class="panel-row">
+          <span class="section-label">Meta Horizon Client UI (app.asar)</span>
+        </div>
+        <p style="margin:0 0 10px; color:var(--muted);" id="ui-detail">Checking status...</p>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-primary btn-sm" id="btn-patch-ui">Patch / Update UI</button>
+          <button class="btn btn-sm" id="btn-revert-ui">Restore Backup</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-row">
+          <span class="section-label">Quest 1 Magisk Module (q1_link_104hz.zip)</span>
+        </div>
+        <p style="margin:0 0 10px; color:var(--muted);">
+          Extends <code>xrs-hmdconfig.capnp.bin</code> to expose 90 / 104 Hz on rooted Quest 1 headsets.
+        </p>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-sm" id="btn-push-q1">Push via ADB</button>
+          <button class="btn btn-sm" id="btn-open-q1">Open Folder</button>
+        </div>
+      </div>
+
+      <details open>
+        <summary><span>Output Log</span></summary>
+        <pre class="log-box" id="tech-log">Ready.</pre>
+      </details>
+    </section>
+  </div>
+
+  <script>
+    const FAMILY_CONFIG = {
+      quest1: {
+        hzList: [72, 90, 104],
+        uiRates: "90, 104",
+        presets: {
+          locked: { hz: 104, bitrate: 110, width: 2352 },
+          hq:     { hz: 104, bitrate: 130, width: 2560 },
+        },
+        byHz: {
+          72:  { bitrate: 150, width: 2880 },
+          90:  { bitrate: 150, width: 2880 },
+          104: { bitrate: 110, width: 2352 },
+        }
+      },
+      quest2: {
+        hzList: [72, 90, 120],
+        uiRates: "80, 90, 120",
+        presets: {
+          locked: { hz: 120, bitrate: 300, width: 3664 },
+          hq:     { hz: 120, bitrate: 450, width: 3968 },
+        },
+        byHz: {
+          72:  { bitrate: 300, width: 3664 },
+          90:  { bitrate: 300, width: 3664 },
+          120: { bitrate: 300, width: 3664 },
+        }
+      },
+      quest3: {
+        hzList: [72, 90, 120, 144, 208, 240],
+        uiRates: "144, 208, 240",
+        presets: {
+          locked: { hz: 208, bitrate: 250, width: 2880 },
+          hq:     { hz: 144, bitrate: 350, width: 3680 },
+        },
+        byHz: {
+          72:  { bitrate: 350, width: 4128 },
+          90:  { bitrate: 350, width: 4128 },
+          120: { bitrate: 350, width: 3968 },
+          144: { bitrate: 350, width: 3680 },
+          208: { bitrate: 250, width: 2880 },
+          240: { bitrate: 220, width: 2560 },
+        }
+      }
+    };
+
+    let state = { family: "quest1", quality: "locked", hz: 104 };
+    const $ = id => document.getElementById(id);
+
+    function appendLog(lines) {
+      const box = $("tech-log");
+      const arr = Array.isArray(lines) ? lines : [String(lines)];
+      box.textContent = arr.join("\n") + "\n" + box.textContent;
+    }
+
+    function showToast(ok, title, items) {
+      const t = $("apply-toast");
+      t.className = "msg-strip show " + (ok ? "ok" : "err");
+      $("toast-title").textContent = title;
+      const ul = $("toast-list");
+      ul.innerHTML = "";
+      (items || []).forEach(msg => {
+        const li = document.createElement("li");
+        li.textContent = msg;
+        ul.appendChild(li);
+      });
+    }
+
+    function renderHzButtons() {
+      const host = $("hz-pills");
+      host.innerHTML = "";
+      FAMILY_CONFIG[state.family].hzList.forEach(hz => {
+        const b = document.createElement("button");
+        b.className = "hz-btn" + (state.hz === hz ? " active" : "");
+        b.textContent = hz + " Hz";
+        b.onclick = () => selectHz(hz, true);
+        host.appendChild(b);
+      });
+    }
+
+    function updateTechNote() {
+      const note = $("mode-note");
+      const scaling = $("inp-scaling").value;
+      const hz = state.hz;
+      if (state.family === "quest3") {
+        if (hz > 208 || scaling === "on") {
+          note.className = "tech-note show warn";
+          note.textContent = `Quest 3 > 208 Hz: ADB sets debug.oculus.forceDisplayScaling=1 (compressed / display-scaled).`;
+        } else if (hz > 120) {
+          note.className = "tech-note show";
+          note.textContent = `Quest 3 ${hz} Hz: ADB sets debug.oculus.forceDisplayScaling=0 (uncompressed ceiling: 208 Hz).`;
+        } else {
+          note.className = "tech-note";
+        }
+      } else {
+        note.className = "tech-note";
+      }
+      $("adv-summary").textContent = `${$("inp-bitrate").value} Mbps / ${$("inp-width").value}px`;
+    }
+
+    function selectHz(hz, applyRecommended) {
+      state.hz = Math.max(60, Math.min(240, Number(hz) || 72));
+      $("hz-slider").value = state.hz;
+      $("hz-num").value = state.hz;
+      if (applyRecommended) {
+        const rec = FAMILY_CONFIG[state.family].byHz[state.hz];
+        if (rec) {
+          $("inp-bitrate").value = rec.bitrate;
+          $("inp-width").value = rec.width;
+        } else if (state.hz > 208) {
+          $("inp-bitrate").value = 220;
+          $("inp-width").value = 2560;
+        }
+      }
+      renderHzButtons();
+      updateTechNote();
+    }
+
+    function selectFamily(fam, applyPreset) {
+      state.family = fam;
+      document.querySelectorAll(".hs-btn").forEach(c => {
+        c.classList.toggle("selected", c.dataset.family === fam);
+      });
+      $("inp-ui-rates").value = FAMILY_CONFIG[fam].uiRates;
+      if (applyPreset) {
+        selectQuality(state.quality === "custom" ? "locked" : state.quality);
+      } else {
+        renderHzButtons();
+        updateTechNote();
+      }
+    }
+
+    function selectQuality(mode) {
+      state.quality = mode;
+      document.querySelectorAll("#quality-seg .seg-btn").forEach(b => {
+        b.classList.toggle("active", b.dataset.mode === mode);
+      });
+      if (mode === "custom") {
+        $("adv-box").open = true;
+        return;
+      }
+      const p = FAMILY_CONFIG[state.family].presets[mode];
+      $("inp-bitrate").value = p.bitrate;
+      $("inp-width").value = p.width;
+      selectHz(p.hz, false);
+    }
+
+    async function refreshStatus(syncFields) {
+      try {
+        const res = await fetch("/api/status");
+        const st = await res.json();
+
+        const adb = st.adb || {};
+        if (adb.connected) {
+          $("dot-adb").className = "dot ok";
+          $("pill-adb").textContent = `ADB: ${adb.device_name} (${adb.refresh_rate || "?"} Hz)`;
+        } else {
+          $("dot-adb").className = "dot warn";
+          $("pill-adb").textContent = "ADB: disconnected";
+        }
+
+        const svcOk = st.ovr_service === "RUNNING";
+        $("dot-svc").className = "dot " + (svcOk ? "ok" : "err");
+        $("pill-svc").textContent = `OVRService: ${st.ovr_service}`;
+
+        const asar = st.asar || {};
+        const hook = st.ui_hook || {};
+        if (asar.version === "v2" && hook.hook_exists) {
+          $("dot-ui").className = "dot ok";
+          $("pill-ui").textContent = "UI: V2";
+          $("ui-detail").textContent = `V2 patched (${asar.patched}/${asar.total}). Unlocked UI rates: ${(hook.extraRates || []).join(", ")} Hz.`;
+        } else if (asar.version === "v1-upgrade-available") {
+          $("dot-ui").className = "dot warn";
+          $("pill-ui").textContent = "UI: V1 (upgrade available)";
+          $("ui-detail").textContent = `V1 patched (${asar.patched}/${asar.total}). Click "Patch / Update UI" to expose custom Hz inside Meta Horizon Client.`;
+        } else {
+          $("dot-ui").className = "dot warn";
+          $("pill-ui").textContent = `UI: ${asar.version || "unknown"}`;
+          $("ui-detail").textContent = `${asar.patched || 0}/${asar.total || 0} patched (${asar.path || ""}).`;
+        }
+
+        if (syncFields) {
+          if (adb.connected && adb.headset_family && FAMILY_CONFIG[adb.headset_family]) {
+            selectFamily(adb.headset_family, false);
+          }
+          const reg = st.registry || {};
+          if (reg.RefreshRate) selectHz(reg.RefreshRate, false);
+          if (reg.BitrateMbps != null) $("inp-bitrate").value = reg.BitrateMbps;
+          if (reg.EncodeWidth != null) $("inp-width").value = reg.EncodeWidth;
+          if (reg.HEVC != null) $("inp-codec").value = String(reg.HEVC);
+          if (reg.NumSlices != null) $("inp-slices").value = String(reg.NumSlices);
+          $("chk-asw").checked = st.asw_disabled !== 0;
+          if (hook.extraRates && hook.extraRates.length) {
+            $("inp-ui-rates").value = hook.extraRates.join(", ");
+          }
+          updateTechNote();
+        }
+      } catch (e) {
+        appendLog("Status error: " + e);
+      }
+    }
+
+    async function runDiagnose() {
+      const res = await fetch("/api/diagnose");
+      const d = await res.json();
+      if (!d.found) {
+        $("diag-verdict").className = "verdict warn";
+        $("diag-verdict").textContent = d.error || "No log found.";
+        return;
+      }
+      const verdict = (d.findings || []).join(" ");
+      $("diag-verdict").className = "verdict " + (verdict.includes("BOTTLENECK") || verdict.includes("COLLO") ? "warn" : "ok");
+      $("diag-verdict").textContent = verdict;
+
+      if (!d.windows || !d.windows.length) return;
+      const w = d.windows[d.windows.length - 1];
+      const budget = w.budget_ms || 10;
+      const maxScale = Math.max(budget * 1.45, w.decode_p95_ms * 1.1, 14);
+      const budgetPct = Math.min(95, (budget / maxScale) * 100);
+
+      $("kpi-fps").textContent = `${w.fps} Hz (${budget.toFixed(2)} ms)`;
+      $("kpi-stream").textContent = `${w.codec} ${w.encode_res} @ ${w.bitrate_mbps_p50} Mbps`;
+      $("kpi-drops").textContent = `${w.glitches_high_bitrate} / ${w.lost_pc_presented_frames}`;
+
+      const setBar = (fillId, mkId, lblId, p50, p95, defaultColor) => {
+        const pct = Math.min(100, (p95 / maxScale) * 100);
+        const fill = $(fillId);
+        fill.style.width = pct.toFixed(1) + "%";
+        fill.style.background = p95 > budget ? "#da3633" : (p95 > budget * 0.9 ? "#d29922" : defaultColor);
+        $(mkId).style.left = budgetPct.toFixed(1) + "%";
+        $(lblId).textContent = `p50 ${p50.toFixed(2)} ms / p95 ${p95.toFixed(2)} ms (budget ${budget.toFixed(2)} ms)`;
+      };
+
+      setBar("bar-enc", "mk-enc", "lbl-enc", w.encode_p50_ms, w.encode_p95_ms, "#2f6feb");
+      setBar("bar-tx", "mk-tx", "lbl-tx", w.transfer_p50_ms, w.transfer_p95_ms, "#38bdf8");
+      setBar("bar-dec", "mk-dec", "lbl-dec", w.decode_p50_ms, w.decode_p95_ms, "#2ea043");
+    }
+
+    async function postAction(endpoint, body, btn) {
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body || {}),
+        });
+        const data = await res.json();
+        appendLog(data.logs || []);
+        await refreshStatus(false);
+        return data;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    document.querySelectorAll(".tab-btn").forEach(b => {
+      b.onclick = () => {
+        document.querySelectorAll(".tab-btn").forEach(x => x.classList.remove("active"));
+        document.querySelectorAll(".tab-pane").forEach(x => x.classList.remove("active"));
+        b.classList.add("active");
+        $("tab-" + b.dataset.tab).classList.add("active");
+        if (b.dataset.tab === "diag") runDiagnose();
+      };
+    });
+
+    document.querySelectorAll(".hs-btn").forEach(c => {
+      c.onclick = () => selectFamily(c.dataset.family, true);
+    });
+
+    document.querySelectorAll("#quality-seg .seg-btn").forEach(b => {
+      b.onclick = () => selectQuality(b.dataset.mode);
+    });
+
+    $("hz-slider").oninput = e => { selectQuality("custom"); selectHz(Number(e.target.value), true); };
+    $("hz-num").onchange = e => { selectQuality("custom"); selectHz(Number(e.target.value), true); };
+    $("inp-scaling").onchange = updateTechNote;
+    $("inp-bitrate").onchange = updateTechNote;
+    $("inp-width").onchange = updateTechNote;
+
+    $("btn-detect").onclick = async () => {
+      await refreshStatus(true);
+      showToast(true, "ADB detection", [$("pill-adb").textContent]);
+    };
+
+    $("btn-apply").onclick = async () => {
+      const uiRates = $("inp-ui-rates").value.split(",").map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n) && n >= 72 && n <= 240);
+      const payload = {
+        headset_family: state.family,
+        hz: state.hz,
+        bitrate: parseInt($("inp-bitrate").value, 10) || 0,
+        encode_width: parseInt($("inp-width").value, 10) || 0,
+        hevc: parseInt($("inp-codec").value, 10) || 0,
+        num_slices: parseInt($("inp-slices").value, 10) || 5,
+        display_scaling: $("inp-scaling").value,
+        ui_rates: uiRates,
+        asw_disabled: $("chk-asw").checked,
+        patch_ui: $("chk-patch-ui").checked,
+        apply_adb: $("chk-adb").checked,
+        restart_service: $("chk-restart").checked,
+      };
+      const res = await postAction("/api/apply", payload, $("btn-apply"));
+      showToast(res.ok, res.ok ? `Applied ${state.hz} Hz` : "Completed with warnings", res.logs);
+    };
+
+    $("btn-reset").onclick = async () => {
+      const res = await postAction("/api/reset", { revert_ui: true, restart_service: $("chk-restart").checked }, $("btn-reset"));
+      showToast(res.ok, res.ok ? "Restored stock defaults" : "Reset completed with warnings", res.logs);
+    };
+
+    $("btn-diagnose").onclick = runDiagnose;
+
+    $("btn-patch-ui").onclick = async () => {
+      const uiRates = $("inp-ui-rates").value.split(",").map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n));
+      const res = await postAction("/api/patch-ui", { ui_rates: uiRates }, $("btn-patch-ui"));
+      showToast(res.ok, res.ok ? "UI V2 patched" : "UI patch failed", res.logs);
+    };
+
+    $("btn-revert-ui").onclick = async () => {
+      const res = await postAction("/api/revert-ui", {}, $("btn-revert-ui"));
+      showToast(res.ok, res.ok ? "Restored app.asar backup" : "Restore failed", res.logs);
+    };
+
+    $("btn-push-q1").onclick = async () => {
+      const res = await postAction("/api/push-q1-module", {}, $("btn-push-q1"));
+      showToast(res.ok, res.ok ? "Module pushed" : "ADB push failed", res.logs);
+    };
+
+    $("btn-open-q1").onclick = () => postAction("/api/open-q1-folder", {}, $("btn-open-q1"));
+
+    setInterval(() => fetch("/api/heartbeat", { method: "POST" }).catch(() => {}), 2500);
+    window.addEventListener("beforeunload", () => {
+      navigator.sendBeacon && navigator.sendBeacon("/api/shutdown", "");
+    });
+
+    selectFamily("quest1", true);
+    refreshStatus(true);
+  </script>
+</body>
+</html>
