@@ -1,6 +1,8 @@
-<p><img src="assets/icon.png" width="72" alt="UnLinked icon"></p>
+<p align="center">
+  <img src="assets/icon.png" width="160" alt="UnLinked icon">
+</p>
 
-# UnLinked
+<h1 align="center">UnLinked</h1>
 
 UnLinked is a lightweight Windows utility to unlock custom refresh rates (60 to 240 Hz) on Meta Horizon Link across Quest 1, Quest 2, Quest Pro, Quest 3, and Quest 3S. It also patches the Meta Horizon Client UI so unlocked refresh rates appear in Graphics Preferences, and includes a log analyzer to check XRStreaming encode, USB transfer, and headset decode latency.
 
