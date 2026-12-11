@@ -53,7 +53,7 @@ DEVICE_NAMES = {
 DEVICE_DEFAULT_RATES = {
     "quest1": [90, 104],
     "quest2": [120],
-    "quest3": [144, 208, 240],
+    "quest3": [120],
 }
 
 # Exact-length replacements inside output/main.js.
@@ -153,6 +153,7 @@ class Preset:
     asw_disabled: int | None
     adb_mode: str
     ui_rates: list[int]
+    link_hz_cap: int | None = None
 
 
 PRESETS: dict[str, Preset] = {
@@ -220,11 +221,28 @@ PRESETS: dict[str, Preset] = {
         adb_mode="standard",
         ui_rates=[120],
     ),
+    "q3-120": Preset(
+        key="q3-120",
+        headset_family="quest3",
+        label="Quest 3 - 120 Hz Meta Horizon Link (stock)",
+        description="120 Hz USB Link for stock Quest 3 (350 Mbps AVC, 3968px, DBR off)",
+        hz=120,
+        bitrate=350,
+        dbr=0,
+        dbr_max=0,
+        encode_width=3968,
+        hevc=0,
+        num_slices=5,
+        asw_disabled=1,
+        adb_mode="q3_uncompressed",
+        ui_rates=[120],
+        link_hz_cap=120,
+    ),
     "q3-144": Preset(
         key="q3-144",
         headset_family="quest3",
-        label="Quest 3 - 144 Hz uncompressed (ADB)",
-        description="144 Hz full pixel pipeline (350 Mbps AVC, 3680px)",
+        label="Quest 3 - 144 Hz uncompressed ADB (Link capped 120 Hz)",
+        description="144 Hz uncompressed via ADB for standalone/ALVR; clamps PC Link at 120 Hz on stock firmware",
         hz=144,
         bitrate=350,
         dbr=0,
@@ -234,14 +252,15 @@ PRESETS: dict[str, Preset] = {
         num_slices=5,
         asw_disabled=1,
         adb_mode="q3_uncompressed",
-        ui_rates=[144, 208, 240],
+        ui_rates=[120],
+        link_hz_cap=120,
     ),
-    "q3-208": Preset(
-        key="q3-208",
+    "q3-207": Preset(
+        key="q3-207",
         headset_family="quest3",
-        label="Quest 3 - 208 Hz uncompressed max (ADB)",
-        description="Maximum uncompressed Quest 3 mode (250 Mbps AVC, 2880px)",
-        hz=208,
+        label="Quest 3 - 207 Hz uncompressed max ADB (Link capped 120 Hz)",
+        description="Maximum 207 Hz uncompressed panel mode via ADB (4128x2208); clamps PC Link at 120 Hz on stock firmware",
+        hz=207,
         bitrate=250,
         dbr=0,
         dbr_max=0,
@@ -250,13 +269,14 @@ PRESETS: dict[str, Preset] = {
         num_slices=5,
         asw_disabled=1,
         adb_mode="q3_uncompressed",
-        ui_rates=[144, 208, 240],
+        ui_rates=[120],
+        link_hz_cap=120,
     ),
     "q3-240": Preset(
         key="q3-240",
         headset_family="quest3",
-        label="Quest 3 - 240 Hz display-scaled (ADB)",
-        description="240 Hz with forceDisplayScaling=1 (220 Mbps AVC, 2560px)",
+        label="Quest 3 - 240 Hz display-scaled ADB (Link capped 120 Hz)",
+        description="240 Hz with forceDisplayScaling=1 (3104x1664) via ADB; clamps PC Link at 120 Hz on stock firmware",
         hz=240,
         bitrate=220,
         dbr=0,
@@ -266,7 +286,8 @@ PRESETS: dict[str, Preset] = {
         num_slices=5,
         asw_disabled=1,
         adb_mode="q3_scaled",
-        ui_rates=[144, 208, 240],
+        ui_rates=[120],
+        link_hz_cap=120,
     ),
     "stock": Preset(
         key="stock",
@@ -946,14 +967,14 @@ def apply_adb_refresh_rate(hz: int, adb_path: str | None = None, display_scaling
         elif display_scaling == "off":
             scale_val = 0
         else:
-            scale_val = 1 if hz > 208 else 0
+            scale_val = 1 if hz > 207 else 0
         cmds = [
             f"setprop debug.oculus.forceDisplayScaling {scale_val}",
             f"setprop debug.oculus.refreshRate {hz}",
             f"settings put system peak_refresh_rate {hz}",
             f"settings put system min_refresh_rate {hz}",
         ]
-        mode_label = "Compresso / Display-Scaled" if scale_val else "Non compresso"
+        mode_label = "Display-Scaled (3104x1664)" if scale_val else "Uncompressed (4128x2208)"
         mode_desc = f"Quest 3 {mode_label} (forceDisplayScaling={scale_val}) -> {hz} Hz"
     else:
         cmds = [
@@ -1003,11 +1024,25 @@ def diagnose_latest_log() -> dict[str, Any]:
     log_dir = get_oculus_local_dir()
     logs = sorted(glob.glob(os.path.join(log_dir, "Service_*.txt")), key=os.path.getmtime, reverse=True)
     if not logs:
-        return {"found": False, "error": f"Nessun log Service_*.txt trovato in {log_dir}"}
+        return {"found": False, "error": f"No Service_*.txt log found in {log_dir}"}
+
+    # Inspect newest log for startup aborts (e.g. No timing info for <Hz>)
+    latest_timing_errors: list[int] = []
+    latest_log_has_timing_abort = False
+    try:
+        latest_txt = open(logs[0], "r", encoding="utf-8", errors="replace").read()
+        for m in re.finditer(r"No timing info for (\d+)", latest_txt):
+            rate = int(m.group(1))
+            if rate not in latest_timing_errors:
+                latest_timing_errors.append(rate)
+        if latest_timing_errors:
+            latest_log_has_timing_abort = True
+    except OSError:
+        pass
 
     # Prefer the newest log that contains streaming stats, falling back to logs[0]
     target_log = logs[0]
-    for cand in logs[:4]:
+    for cand in logs[:5]:
         try:
             with open(cand, "r", encoding="utf-8", errors="replace") as f:
                 txt = f.read()
@@ -1036,6 +1071,14 @@ def diagnose_latest_log() -> dict[str, Any]:
                 stats_rows.append(kv)
 
     findings: list[str] = []
+    if latest_log_has_timing_abort:
+        rates_str = ", ".join(str(r) for r in latest_timing_errors)
+        findings.append(
+            f"TIMING CONFIG MISMATCH: OVRServer aborted with 'No timing info for {rates_str}' (-6100) "
+            f"in {os.path.basename(logs[0])}. Official Meta Horizon Link requires the headset's "
+            "xrs-hmdconfig.capnp.bin to define timing for that rate (max 120 Hz on stock Quest 3; "
+            "90/104 Hz on rooted Quest 1 with Magisk module)."
+        )
     parsed_windows: list[dict[str, Any]] = []
     for row in stats_rows:
         fps = int(float(row.get("fps", "0") or 0))
@@ -1233,18 +1276,33 @@ def apply_configuration(
     ui_rates: list[int] | None = None,
     headset_family: str | None = None,
     reset_mode: bool = False,
+    force_link_hz: bool = False,
+    adb_only: bool = False,
 ) -> tuple[bool, list[str]]:
     logs: list[str] = []
 
     if encode_width is not None and encode_width > 0 and encode_width % 16 != 0:
         encode_width = (encode_width // 16) * 16
-        logs.append(f"EncodeWidth arrotondato al multiplo di 16 più vicino: {encode_width} px.")
+        logs.append(f"Rounded EncodeWidth to nearest multiple of 16: {encode_width} px.")
 
     if hz is not None and not (60 <= hz <= 240):
-        return False, [f"Refresh rate non valido: {hz} Hz (intervallo supportato: 60..240 Hz)."]
+        return False, [f"Invalid refresh rate: {hz} Hz (supported range: 60..240 Hz)."]
+
+    if adb_only:
+        if hz is None:
+            return False, ["Target --hz is required for --adb-only."]
+        ok_adb, msg_adb = apply_adb_refresh_rate(hz, adb_path=adb_path, display_scaling=display_scaling)
+        return ok_adb, [msg_adb]
+
+    link_hz = hz
+    if not reset_mode and headset_family == "quest3" and hz is not None and hz > 120 and not force_link_hz:
+        link_hz = 120
+        logs.append(
+            f"Stock Quest 3 guard: keeping PC Link RefreshRate at 120 Hz (official Link aborts on 'No timing info for {hz}' without modified xrs-hmdconfig), while applying {hz} Hz via ADB."
+        )
 
     reg_payload = {
-        "RefreshRate": hz,
+        "RefreshRate": link_hz,
         "BitrateMbps": bitrate,
         "DBR": dbr,
         "DBRMax": dbr_max,
@@ -1254,10 +1312,10 @@ def apply_configuration(
     }
     write_hkcu_remote_headset(reg_payload)
     if reset_mode:
-        logs.append("Rimossi tutti gli override personalizzati da HKCU\\Software\\Oculus\\RemoteHeadset.")
+        logs.append("Removed custom overrides from HKCU\\Software\\Oculus\\RemoteHeadset.")
     else:
         logs.append(
-            "Registro PC aggiornato: "
+            "Updated PC registry: "
             + ", ".join(f"{k}={v}" for k, v in reg_payload.items() if v is not None)
         )
 
@@ -1265,14 +1323,14 @@ def apply_configuration(
         if revert_ui:
             removed = remove_ui_hook_files()
             if removed:
-                logs.append("Rimossi file hook della UI in %LOCALAPPDATA%\\Oculus.")
+                logs.append("Removed UI hook files from %LOCALAPPDATA%\\Oculus.")
         else:
             existing = read_ui_hook_config()
             write_ui_hook_files(existing.get("extraRates", []), None)
     else:
-        resolved_rates = _infer_ui_rates(hz, headset_family, ui_rates)
-        write_ui_hook_files(resolved_rates, hz)
-        logs.append(f"Lista UI Meta Horizon aggiornata: {resolved_rates} Hz (attivo: {hz} Hz).")
+        resolved_rates = _infer_ui_rates(link_hz, headset_family, ui_rates)
+        write_ui_hook_files(resolved_rates, link_hz)
+        logs.append(f"Updated Meta Horizon UI rate list: {resolved_rates} Hz (active: {link_hz} Hz).")
 
     if apply_adb and hz is not None:
         ok_adb, msg_adb = apply_adb_refresh_rate(hz, adb_path=adb_path, display_scaling=display_scaling)
@@ -1456,8 +1514,20 @@ def make_web_handler(state: dict[str, Any]):
                     ui_rates=ui_rates,
                     headset_family=data.get("headset_family"),
                     reset_mode=False,
+                    force_link_hz=bool(data.get("force_link_hz", False)),
                 )
                 self._send_json(200, {"ok": ok, "logs": logs, "status": get_full_status(asar_path, adb_path)})
+                return
+
+            if path == "/api/apply-adb-only":
+                data = self._read_json()
+                hz = int(data.get("hz", 120))
+                ok, msg = apply_adb_refresh_rate(
+                    hz,
+                    adb_path=adb_path,
+                    display_scaling=str(data.get("display_scaling", "auto")),
+                )
+                self._send_json(200, {"ok": ok, "logs": [msg], "status": get_full_status(asar_path, adb_path)})
                 return
 
             if path == "/api/reset":
@@ -1731,6 +1801,8 @@ def build_parser() -> argparse.ArgumentParser:
     asw_grp.add_argument("--enable-asw", action="store_true", help="Set HKLM AswDisabled=0")
     p.add_argument("--display-scaling", choices=["auto", "on", "off"], default="auto", help="Quest 3 ADB display scaling")
     p.add_argument("--apply-adb", action="store_true", help="Apply refresh rate to connected headset via ADB")
+    p.add_argument("--adb-only", action="store_true", help="Push refresh rate over ADB only without modifying PC Link registry")
+    p.add_argument("--force-link-hz", action="store_true", help="Allow >120 Hz override in PC Link registry on Quest 3 (requires modified xrs-hmdconfig)")
     p.add_argument("--patch-ui", action="store_true", help="Apply V2 patch to app.asar and write UI hook")
     p.add_argument("--no-patch-ui", action="store_true", help="Skip patching app.asar (update registry/hook only)")
     p.add_argument("--revert-ui", action="store_true", help="Restore app.asar.bak and remove UI hook")
@@ -1869,7 +1941,7 @@ def main(argv: list[str] | None = None) -> int:
         asw_disabled=asw_disabled,
         patch_ui=should_patch_ui,
         revert_ui=args.revert_ui,
-        apply_adb=args.apply_adb,
+        apply_adb=args.apply_adb or args.adb_only,
         display_scaling=disp_scaling,
         restart_service=not args.no_restart,
         asar_path=asar_path,
@@ -1877,6 +1949,8 @@ def main(argv: list[str] | None = None) -> int:
         ui_rates=ui_rates,
         headset_family=pr.headset_family if pr else None,
         reset_mode=False,
+        force_link_hz=args.force_link_hz,
+        adb_only=args.adb_only,
     )
     for m in msgs:
         print(m)

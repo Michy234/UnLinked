@@ -470,7 +470,7 @@
           </button>
           <button class="hs-btn" data-family="quest3">
             <strong>Quest 3</strong>
-            <span>144 / 208 / 240 Hz (ADB)</span>
+            <span>Link &lt;=120 Hz / ADB up to 240 Hz</span>
           </button>
         </div>
       </div>
@@ -538,9 +538,9 @@
           <div class="field">
             <label for="inp-scaling">Quest 3 ADB Scaling</label>
             <select id="inp-scaling">
-              <option value="auto" selected>Auto (&le;208 Off, &gt;208 On)</option>
-              <option value="off">Off (Uncompressed)</option>
-              <option value="on">On (Display-Scaled)</option>
+              <option value="auto" selected>Auto (&le;207 Off, &gt;207 On)</option>
+              <option value="off">Off (Uncompressed 4128x2208)</option>
+              <option value="on">On (Display-Scaled 3104x1664)</option>
             </select>
           </div>
           <div class="field">
@@ -551,6 +551,7 @@
         <div class="adv-checks">
           <label><input type="checkbox" id="chk-asw" checked /> Disable ASW</label>
           <label><input type="checkbox" id="chk-restart" checked /> Restart OVRService</label>
+          <label><input type="checkbox" id="chk-force-link" /> Force PC Link override &gt;120 Hz (rooted xrs-hmdconfig only)</label>
         </div>
       </details>
 
@@ -687,18 +688,18 @@
         }
       },
       quest3: {
-        hzList: [72, 90, 120, 144, 208, 240],
-        uiRates: "144, 208, 240",
+        hzList: [72, 90, 120, 144, 207, 240],
+        uiRates: "120",
         presets: {
-          locked: { hz: 208, bitrate: 250, width: 2880 },
-          hq:     { hz: 144, bitrate: 350, width: 3680 },
+          locked: { hz: 120, bitrate: 350, width: 3968 },
+          hq:     { hz: 207, bitrate: 250, width: 2880 },
         },
         byHz: {
           72:  { bitrate: 350, width: 4128 },
           90:  { bitrate: 350, width: 4128 },
           120: { bitrate: 350, width: 3968 },
           144: { bitrate: 350, width: 3680 },
-          208: { bitrate: 250, width: 2880 },
+          207: { bitrate: 250, width: 2880 },
           240: { bitrate: 220, width: 2560 },
         }
       }
@@ -741,14 +742,21 @@
     function updateTechNote() {
       const note = $("mode-note");
       const scaling = $("inp-scaling").value;
+      const forceLink = $("chk-force-link").checked;
       const hz = state.hz;
       if (state.family === "quest3") {
-        if (hz > 208 || scaling === "on") {
+        const scaleDesc = (hz > 207 || scaling === "on")
+          ? "forceDisplayScaling=1 (3104x1664 display-scaled, max 240 Hz)"
+          : "forceDisplayScaling=0 (4128x2208 uncompressed, max 207 Hz)";
+        if (hz > 120 && !forceLink) {
           note.className = "tech-note show warn";
-          note.textContent = `Quest 3 > 208 Hz: ADB sets debug.oculus.forceDisplayScaling=1 (compressed / display-scaled).`;
+          note.textContent = `Stock Quest 3: Meta Horizon Link caps at 120 Hz (xrs-hmdconfig). Applying pushes ${hz} Hz via ADB (${scaleDesc}) for standalone / ALVR while keeping PC Link at 120 Hz so OVRServer stays stable.`;
+        } else if (hz > 207 || scaling === "on") {
+          note.className = "tech-note show warn";
+          note.textContent = `Quest 3 ${hz} Hz: ${scaleDesc}.`;
         } else if (hz > 120) {
           note.className = "tech-note show";
-          note.textContent = `Quest 3 ${hz} Hz: ADB sets debug.oculus.forceDisplayScaling=0 (uncompressed ceiling: 208 Hz).`;
+          note.textContent = `Quest 3 ${hz} Hz: ${scaleDesc}.`;
         } else {
           note.className = "tech-note";
         }
@@ -767,7 +775,7 @@
         if (rec) {
           $("inp-bitrate").value = rec.bitrate;
           $("inp-width").value = rec.width;
-        } else if (state.hz > 208) {
+        } else if (state.hz > 207) {
           $("inp-bitrate").value = 220;
           $("inp-width").value = 2560;
         }
@@ -936,6 +944,7 @@
     $("inp-scaling").onchange = updateTechNote;
     $("inp-bitrate").onchange = updateTechNote;
     $("inp-width").onchange = updateTechNote;
+    $("chk-force-link").onchange = updateTechNote;
 
     $("btn-detect").onclick = async () => {
       await refreshStatus(true);
@@ -957,6 +966,7 @@
         patch_ui: $("chk-patch-ui").checked,
         apply_adb: $("chk-adb").checked,
         restart_service: $("chk-restart").checked,
+        force_link_hz: $("chk-force-link").checked,
       };
       const res = await postAction("/api/apply", payload, $("btn-apply"));
       showToast(res.ok, res.ok ? `Applied ${state.hz} Hz` : "Completed with warnings", res.logs);
