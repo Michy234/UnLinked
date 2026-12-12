@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Extend Quest 1 /system/etc/xrs-hmdconfig.capnp.bin from [72] Hz to [72, 90, 104] Hz."""
 
+import argparse
 import os
 import struct
 import zipfile
@@ -8,7 +9,10 @@ import zipfile
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ORIG_PATH = os.path.join(BASE_DIR, "xrs-hmdconfig.capnp.bin.orig")
 OUT_PATH = os.path.join(BASE_DIR, "xrs-hmdconfig.capnp.bin")
-SRC_ZIP = r"C:\Users\marco\.gemini\antigravity\brain\bbae2a2a-1ae9-47dc-a671-3fd8f340f01e\.user_uploaded\media_1797014498491_65469cac.zip"
+# Skeleton ZIP for the Magisk module. Any module ZIP works as long as it has
+# META-INF/com/google/android/updater-script and update-binary; module.prop,
+# customize.sh and the config file are written by this script.
+DEFAULT_TEMPLATE = os.environ.get("Q1_MAGISK_TEMPLATE") or os.path.join(BASE_DIR, "magisk_template.zip")
 OUT_ZIP = os.path.join(BASE_DIR, "q1_link_104hz.zip")
 
 
@@ -82,8 +86,11 @@ def parse_capnp_timings(blob: bytes) -> tuple[float, list[tuple[int, float, floa
     return disp_hz, results
 
 
-def build() -> bytes:
-    orig = open(ORIG_PATH, "rb").read()
+def build(template_zip: str | None = None) -> bytes:
+    if not os.path.isfile(ORIG_PATH):
+        raise SystemExit(f"Original config not found: {ORIG_PATH}")
+    with open(ORIG_PATH, "rb") as f:
+        orig = f.read()
     assert len(orig) == 560
     orig_hz, orig_timings = parse_capnp_timings(orig)
     print("Original xrs-hmdconfig:", orig_hz, orig_timings)
@@ -161,7 +168,15 @@ def build() -> bytes:
         '[ "$(getprop ro.product.device)" = "monterey" ] || abort "  ! not a Quest 1 (monterey), aborting"\n'
         'ui_print "  Quest 1 Meta Link 90/104Hz HMD Config: reboot to apply."\n'
     )
-    with zipfile.ZipFile(SRC_ZIP, "r") as zin, zipfile.ZipFile(OUT_ZIP, "w") as zout:
+    template = template_zip or DEFAULT_TEMPLATE
+    if not os.path.isfile(template):
+        print(f"Skipped the Magisk ZIP: template not found ({template}).")
+        print("Set Q1_MAGISK_TEMPLATE or pass --template to a module ZIP that contains")
+        print("META-INF/com/google/android/updater-script and update-binary.")
+        print("The extended .capnp.bin was still written.")
+        return final_bytes
+
+    with zipfile.ZipFile(template, "r") as zin, zipfile.ZipFile(OUT_ZIP, "w") as zout:
         for info in zin.infolist():
             if info.filename in ("META-INF/", "META-INF/com/", "META-INF/com/google/", "META-INF/com/google/android/", "META-INF/com/google/android/updater-script", "META-INF/com/google/android/update-binary"):
                 zout.writestr(info, zin.read(info.filename))
@@ -173,4 +188,12 @@ def build() -> bytes:
 
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser(
+        description="Extend the Quest 1 xrs-hmdconfig.capnp.bin to 72/90/104 Hz and build the Magisk module."
+    )
+    parser.add_argument(
+        "--template",
+        help="Magisk module ZIP used as a skeleton (default: $Q1_MAGISK_TEMPLATE or ./magisk_template.zip)",
+    )
+    parsed = parser.parse_args()
+    build(parsed.template)

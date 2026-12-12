@@ -437,7 +437,7 @@
       <div class="title-group">
         <img src="/icon.png" width="22" height="22" alt="" style="border-radius:5px;" />
         <h1>UnLinked</h1>
-        <span class="version">v2.0</span>
+        <span class="version">v2.1</span>
       </div>
       <div class="status-strip">
         <span class="stat-item"><span class="dot" id="dot-adb"></span><span id="pill-adb">ADB: checking</span></span>
@@ -659,6 +659,13 @@
   </div>
 
   <script>
+    const API_TOKEN = "__API_TOKEN__";
+    function apiFetch(path, options) {
+      const opts = Object.assign({ cache: "no-store" }, options || {});
+      opts.headers = Object.assign({ "X-Api-Token": API_TOKEN }, opts.headers || {});
+      return fetch(path, opts);
+    }
+
     const FAMILY_CONFIG = {
       quest1: {
         hzList: [72, 90, 104],
@@ -675,7 +682,7 @@
       },
       quest2: {
         hzList: [72, 90, 120],
-        uiRates: "80, 90, 120",
+        uiRates: "72, 90, 120",
         presets: {
           locked: { hz: 120, bitrate: 300, width: 3664 },
           hq:     { hz: 120, bitrate: 450, width: 3968 },
@@ -807,7 +814,7 @@
 
     async function refreshStatus(syncFields) {
       try {
-        const res = await fetch("/api/status");
+        const res = await apiFetch("/api/status");
         const st = await res.json();
 
         const adb = st.adb || {};
@@ -849,7 +856,7 @@
           if (reg.EncodeWidth != null) $("inp-width").value = reg.EncodeWidth;
           if (reg.HEVC != null) $("inp-codec").value = String(reg.HEVC);
           if (reg.NumSlices != null) $("inp-slices").value = String(reg.NumSlices);
-          $("chk-asw").checked = st.asw_disabled !== 0;
+          $("chk-asw").checked = st.asw_disabled === 1;
           if (hook.extraRates && hook.extraRates.length) {
             $("inp-ui-rates").value = hook.extraRates.join(", ");
           }
@@ -861,45 +868,51 @@
     }
 
     async function runDiagnose() {
-      const res = await fetch("/api/diagnose");
-      const d = await res.json();
-      if (!d.found) {
+      try {
+        const res = await apiFetch("/api/diagnose");
+        const d = await res.json();
+        if (!d.found) {
+          $("diag-verdict").className = "verdict warn";
+          $("diag-verdict").textContent = d.error || "No log found.";
+          return;
+        }
+        const verdict = (d.findings || []).join(" ");
+        $("diag-verdict").className = "verdict " + (verdict.includes("BOTTLENECK") || verdict.includes("COLLO") ? "warn" : "ok");
+        $("diag-verdict").textContent = verdict;
+
+        if (!d.windows || !d.windows.length) return;
+        const w = d.windows[d.windows.length - 1];
+        const budget = w.budget_ms || 10;
+        const maxScale = Math.max(budget * 1.45, w.decode_p95_ms * 1.1, 14);
+        const budgetPct = Math.min(95, (budget / maxScale) * 100);
+
+        $("kpi-fps").textContent = `${w.fps} Hz (${budget.toFixed(2)} ms)`;
+        $("kpi-stream").textContent = `${w.codec} ${w.encode_res} @ ${w.bitrate_mbps_p50} Mbps`;
+        $("kpi-drops").textContent = `${w.glitches_high_bitrate} / ${w.lost_pc_presented_frames}`;
+
+        const setBar = (fillId, mkId, lblId, p50, p95, defaultColor) => {
+          const pct = Math.min(100, (p95 / maxScale) * 100);
+          const fill = $(fillId);
+          fill.style.width = pct.toFixed(1) + "%";
+          fill.style.background = p95 > budget ? "#da3633" : (p95 > budget * 0.9 ? "#d29922" : defaultColor);
+          $(mkId).style.left = budgetPct.toFixed(1) + "%";
+          $(lblId).textContent = `p50 ${p50.toFixed(2)} ms / p95 ${p95.toFixed(2)} ms (budget ${budget.toFixed(2)} ms)`;
+        };
+
+        setBar("bar-enc", "mk-enc", "lbl-enc", w.encode_p50_ms, w.encode_p95_ms, "#2f6feb");
+        setBar("bar-tx", "mk-tx", "lbl-tx", w.transfer_p50_ms, w.transfer_p95_ms, "#38bdf8");
+        setBar("bar-dec", "mk-dec", "lbl-dec", w.decode_p50_ms, w.decode_p95_ms, "#2ea043");
+      } catch (e) {
         $("diag-verdict").className = "verdict warn";
-        $("diag-verdict").textContent = d.error || "No log found.";
+        $("diag-verdict").textContent = "Could not read the log: " + e;
         return;
       }
-      const verdict = (d.findings || []).join(" ");
-      $("diag-verdict").className = "verdict " + (verdict.includes("BOTTLENECK") || verdict.includes("COLLO") ? "warn" : "ok");
-      $("diag-verdict").textContent = verdict;
-
-      if (!d.windows || !d.windows.length) return;
-      const w = d.windows[d.windows.length - 1];
-      const budget = w.budget_ms || 10;
-      const maxScale = Math.max(budget * 1.45, w.decode_p95_ms * 1.1, 14);
-      const budgetPct = Math.min(95, (budget / maxScale) * 100);
-
-      $("kpi-fps").textContent = `${w.fps} Hz (${budget.toFixed(2)} ms)`;
-      $("kpi-stream").textContent = `${w.codec} ${w.encode_res} @ ${w.bitrate_mbps_p50} Mbps`;
-      $("kpi-drops").textContent = `${w.glitches_high_bitrate} / ${w.lost_pc_presented_frames}`;
-
-      const setBar = (fillId, mkId, lblId, p50, p95, defaultColor) => {
-        const pct = Math.min(100, (p95 / maxScale) * 100);
-        const fill = $(fillId);
-        fill.style.width = pct.toFixed(1) + "%";
-        fill.style.background = p95 > budget ? "#da3633" : (p95 > budget * 0.9 ? "#d29922" : defaultColor);
-        $(mkId).style.left = budgetPct.toFixed(1) + "%";
-        $(lblId).textContent = `p50 ${p50.toFixed(2)} ms / p95 ${p95.toFixed(2)} ms (budget ${budget.toFixed(2)} ms)`;
-      };
-
-      setBar("bar-enc", "mk-enc", "lbl-enc", w.encode_p50_ms, w.encode_p95_ms, "#2f6feb");
-      setBar("bar-tx", "mk-tx", "lbl-tx", w.transfer_p50_ms, w.transfer_p95_ms, "#38bdf8");
-      setBar("bar-dec", "mk-dec", "lbl-dec", w.decode_p50_ms, w.decode_p95_ms, "#2ea043");
     }
 
     async function postAction(endpoint, body, btn) {
       if (btn) btn.disabled = true;
       try {
-        const res = await fetch(endpoint, {
+        const res = await apiFetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body || {}),
@@ -908,6 +921,9 @@
         appendLog(data.logs || []);
         await refreshStatus(false);
         return data;
+      } catch (e) {
+        appendLog("Request failed: " + e);
+        return { ok: false, logs: ["Request failed: " + e] };
       } finally {
         if (btn) btn.disabled = false;
       }
@@ -943,7 +959,7 @@
     };
 
     $("btn-apply").onclick = async () => {
-      const uiRates = $("inp-ui-rates").value.split(",").map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n) && n >= 72 && n <= 240);
+      const uiRates = $("inp-ui-rates").value.split(",").map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n) && n >= 60 && n <= 240);
       const payload = {
         headset_family: state.family,
         hz: state.hz,
@@ -987,9 +1003,9 @@
 
     $("btn-open-q1").onclick = () => postAction("/api/open-q1-folder", {}, $("btn-open-q1"));
 
-    setInterval(() => fetch("/api/heartbeat", { method: "POST" }).catch(() => {}), 2500);
+    setInterval(() => apiFetch("/api/heartbeat", { method: "POST" }).catch(() => {}), 2500);
     window.addEventListener("beforeunload", () => {
-      navigator.sendBeacon && navigator.sendBeacon("/api/shutdown", "");
+      apiFetch("/api/shutdown", { method: "POST", keepalive: true }).catch(() => {});
     });
 
     selectFamily("quest1", true);
