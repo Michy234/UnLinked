@@ -17,6 +17,7 @@ import glob
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import struct
@@ -296,6 +297,26 @@ def is_admin() -> bool:
         return False
 
 
+def as_int(value: Any, default: int | None = None) -> int | None:
+    """Parse an int from form/JSON input. Never raises."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value).strip()
+    if not text:
+        return default
+    try:
+        return int(text)
+    except ValueError:
+        try:
+            return int(float(text))
+        except ValueError:
+            return default
+
+
 def get_oculus_local_dir() -> str:
     local_app = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
     d = os.path.join(local_app, "Oculus")
@@ -359,7 +380,7 @@ HOOK_JS_SOURCE = r'''// Meta Horizon Link Custom Refresh Rate UI Hook (managed b
       var cfg = readConfig();
       var regHz = readRegHz(cfg);
       var extras = Array.isArray(cfg.extraRates) ? cfg.extraRates.slice() : [];
-      if (typeof regHz === "number" && regHz >= 72 && regHz <= 240) {
+      if (typeof regHz === "number" && regHz >= 60 && regHz <= 240) {
         extras.push(regHz);
       }
 
@@ -371,7 +392,7 @@ HOOK_JS_SOURCE = r'''// Meta Horizon Link Custom Refresh Rate UI Hook (managed b
           var seen = {};
           arr.concat(extras).forEach(function (v) {
             var n = Number(v);
-            if (Number.isFinite(n) && n >= 72 && n <= 240) {
+            if (Number.isFinite(n) && n >= 60 && n <= 240) {
               seen[Math.round(n)] = true;
             }
           });
@@ -442,8 +463,8 @@ def read_ui_hook_config() -> dict[str, Any]:
 
 def write_ui_hook_files(extra_rates: list[int], active_hz: int | None) -> tuple[str, str]:
     hook_js, cfg_path = get_ui_hook_paths()
-    clean_rates = sorted({int(r) for r in extra_rates if 72 <= int(r) <= 240})
-    if active_hz is not None and 72 <= active_hz <= 240 and active_hz not in clean_rates:
+    clean_rates = sorted({int(r) for r in extra_rates if 60 <= int(r) <= 240})
+    if active_hz is not None and 60 <= active_hz <= 240 and active_hz not in clean_rates:
         clean_rates.append(active_hz)
         clean_rates.sort()
     with open(hook_js, "w", encoding="utf-8", newline="\n") as f:
@@ -518,6 +539,49 @@ def locate_asar_file(asar_path: str, rel_parts: list[str]) -> tuple[int, int]:
     return base + int(node["offset"]), int(node["size"])
 
 
+def _edit_outside_code(html: str, edit: Any) -> str:
+    """Run edit() on the HTML outside <script> and <style> blocks."""
+    parts = re.split(r"(<script\b.*?</script>|<style\b.*?</style>)", html, flags=re.S | re.I)
+    for i in range(0, len(parts), 2):
+        parts[i] = edit(parts[i])
+    return "".join(parts)
+
+
+def free_html_room(text: str, need: int) -> tuple[str, int]:
+    """Remove harmless bytes outside code so the hook fits without growing the file."""
+    freed = 0
+    for comment in HTML_CSS_COMMENTS:
+        count = text.count(comment)
+        if count:
+            freed += count * len(comment)
+            text = text.replace(comment, "")
+    if freed >= need:
+        return text, freed
+
+    def drop_comments(chunk: str) -> str:
+        nonlocal freed
+        def repl(match: re.Match[str]) -> str:
+            nonlocal freed
+            freed += len(match.group(0))
+            return ""
+        return re.sub(r"<!--(?:(?!-->).)*-->", repl, chunk, flags=re.S)
+
+    text = _edit_outside_code(text, drop_comments)
+    if freed >= need:
+        return text, freed
+
+    def squeeze_ws(chunk: str) -> str:
+        nonlocal freed
+        def repl(match: re.Match[str]) -> str:
+            nonlocal freed
+            freed += len(match.group(0)) - 1
+            return " "
+        return re.sub(r"\s{2,}", repl, chunk)
+
+    text = _edit_outside_code(text, squeeze_ws)
+    return text, freed
+
+
 def build_patched_main_html(raw_html: bytes) -> tuple[str, bytes | None, str]:
     """Return (status: 'PATCHED'|'UNPATCHED'|'MISMATCH', new_bytes_or_None, detail)."""
     if HTML_HOOK_SNIPPET.encode("utf-8") in raw_html:
@@ -527,11 +591,18 @@ def build_patched_main_html(raw_html: bytes) -> tuple[str, bytes | None, str]:
     if target not in text:
         return "MISMATCH", None, "mark_html_loaded anchor missing in main.html"
 
-    stripped = text
-    for comment in HTML_CSS_COMMENTS:
-        stripped = stripped.replace(comment, "")
-    stripped = stripped.replace(target, HTML_HOOK_SNIPPET + "\n      " + target, 1)
-    encoded = stripped.encode("utf-8")
+    insertion = HTML_HOOK_SNIPPET + "\n      "
+    need = len(insertion.encode("utf-8"))
+    trimmed, freed = free_html_room(text, need)
+    if freed < need:
+        return (
+            "MISMATCH",
+            None,
+            f"main.html has only {freed} of {need} spare bytes (client build differs)",
+        )
+
+    patched_text = trimmed.replace(target, insertion + target, 1)
+    encoded = patched_text.encode("utf-8")
     diff = len(raw_html) - len(encoded)
     if diff < 0:
         return "MISMATCH", None, f"main.html overflow by {-diff} bytes"
@@ -636,14 +707,14 @@ def check_asar_status(asar_path: str) -> dict[str, Any]:
 def apply_asar_patch(asar_path: str) -> tuple[bool, str]:
     info = inspect_asar_patches(asar_path)
     if not info.get("exists"):
-        return False, f"app.asar non trovato: {asar_path}"
+        return False, f"app.asar not found: {asar_path}"
     if info.get("error"):
-        return False, f"Errore lettura app.asar: {info['error']}"
+        return False, f"Could not read app.asar: {info['error']}"
     if info.get("unknown", 0) > 0:
         bad = [d[1] for d in info["details"] if d[0] == "MISMATCH"]
         return False, "Pattern mismatch in app.asar: " + "; ".join(bad)
     if info.get("pending", 0) == 0:
-        return True, f"Meta Horizon UI già aggiornata (V2 {info['patched']}/{info['total']})."
+        return True, f"Meta Horizon UI is already up to date (V2 {info['patched']}/{info['total']})."
 
     bak_path = asar_path + ".bak"
     if not os.path.isfile(bak_path):
@@ -667,15 +738,15 @@ def apply_asar_patch(asar_path: str) -> tuple[bool, str]:
             f.write(js_buf)
 
     applied_count = (1 if info.get("_html_edit") else 0) + len(info.get("_js_edits") or [])
-    return True, f"Applicati {applied_count} patch V2 su Meta Horizon UI ({asar_path})."
+    return True, f"Applied {applied_count} V2 patches to the Meta Horizon UI ({asar_path})."
 
 
 def revert_asar_patch(asar_path: str) -> tuple[bool, str]:
     bak_path = asar_path + ".bak"
     if not os.path.isfile(bak_path):
-        return False, f"Backup non trovato: {bak_path}"
+        return False, f"Backup not found: {bak_path}"
     shutil.copy2(bak_path, asar_path)
-    return True, f"Ripristinato {asar_path} da {bak_path}."
+    return True, f"Restored {asar_path} from {bak_path}."
 
 
 def read_hkcu_remote_headset() -> dict[str, int | None]:
@@ -688,16 +759,16 @@ def read_hkcu_remote_headset() -> dict[str, int | None]:
                 try:
                     val, _ = winreg.QueryValueEx(k, name)
                     result[name] = int(val)
-                except FileNotFoundError:
+                except (FileNotFoundError, ValueError, TypeError):
                     result[name] = None
-    except FileNotFoundError:
+    except OSError:
         pass
     return result
 
 
 def write_hkcu_remote_headset(values: dict[str, int | None]) -> None:
     if winreg is None:
-        raise RuntimeError("Registro Windows non disponibile.")
+        raise RuntimeError("Windows registry is not available.")
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, REMOTE_HEADSET_KEY) as k:
         for name, val in values.items():
             if val is None:
@@ -724,7 +795,7 @@ def read_asw_disabled() -> int | None:
 
 def write_asw_disabled(disabled: int) -> None:
     if winreg is None:
-        raise RuntimeError("Registro Windows non disponibile.")
+        raise RuntimeError("Windows registry is not available.")
     with winreg.CreateKeyEx(
         winreg.HKEY_LOCAL_MACHINE,
         OCULUS_HKLM_KEY,
@@ -750,8 +821,8 @@ def restart_ovr_service() -> tuple[bool, str]:
     cmd = ["powershell", "-NoProfile", "-Command", "Restart-Service OVRService -Force -ErrorAction Stop"]
     cp = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
     if cp.returncode == 0:
-        return True, "OVRService riavviato correttamente."
-    return False, (cp.stderr or cp.stdout or f"Restart-Service fallito (exit {cp.returncode})").strip()
+        return True, "OVRService restarted."
+    return False, (cp.stderr or cp.stdout or f"Restart-Service failed (exit {cp.returncode})").strip()
 
 
 def run_elevated_ops(ops: dict[str, Any]) -> tuple[bool, str]:
@@ -777,7 +848,7 @@ def run_elevated_ops(ops: dict[str, Any]) -> tuple[bool, str]:
             msgs.append(msg)
             if not ok:
                 return False, "\n".join(msgs)
-        return True, "\n".join(msgs) if msgs else "Nessuna operazione elevata necessaria."
+        return True, "\n".join(msgs) if msgs else "No elevated operation was needed."
 
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
         json.dump(ops, tf)
@@ -793,7 +864,7 @@ def run_elevated_ops(ops: dict[str, Any]) -> tuple[bool, str]:
             os.remove(cfg_path)
         except OSError:
             pass
-        return False, f"Elevazione UAC annullata o non supportata (rc={rc})."
+        return False, f"Elevation cancelled or not supported (rc={rc})."
 
     deadline = time.time() + 45.0
     while time.time() < deadline:
@@ -808,7 +879,7 @@ def run_elevated_ops(ops: dict[str, Any]) -> tuple[bool, str]:
         pass
 
     if not os.path.isfile(out_path):
-        return False, "L'helper amministrativo non ha risposto entro 45 secondi."
+        return False, "The admin helper did not answer within 45 seconds."
 
     try:
         with open(out_path, "r", encoding="utf-8", errors="replace") as f:
@@ -855,7 +926,7 @@ def _run_adb(adb_path: str, args: list[str], serial: str | None = None, timeout:
 def detect_adb_headset(adb_path: str | None = None) -> dict[str, Any]:
     adb = find_adb(adb_path)
     if not adb:
-        return {"adb_found": False, "connected": False, "error": "adb.exe non trovato"}
+        return {"adb_found": False, "connected": False, "error": "adb.exe not found"}
 
     rc, out = _run_adb(adb, ["devices", "-l"])
     if rc != 0:
@@ -875,11 +946,11 @@ def detect_adb_headset(adb_path: str | None = None) -> dict[str, Any]:
                 "adb_path": adb,
                 "connected": False,
                 "serial": parts[0],
-                "error": "Dispositivo non autorizzato: accetta il popup Debug USB nel visore.",
+                "error": "Device not authorized: accept the USB debugging prompt in the headset.",
             }
 
     if not devices:
-        return {"adb_found": True, "adb_path": adb, "connected": False, "error": "Nessun visore ADB collegato."}
+        return {"adb_found": True, "adb_path": adb, "connected": False, "error": "No ADB headset connected."}
 
     serial = devices[0]
     shell_cmd = (
@@ -923,7 +994,7 @@ def detect_adb_headset(adb_path: str | None = None) -> dict[str, Any]:
 def apply_adb_refresh_rate(hz: int, adb_path: str | None = None, display_scaling: str = "auto") -> tuple[bool, str]:
     info = detect_adb_headset(adb_path)
     if not info.get("connected"):
-        return False, f"ADB saltato: {info.get('error', 'Nessun visore collegato')}"
+        return False, f"ADB skipped: {info.get('error', 'no headset connected')}"
 
     adb = info["adb_path"]
     serial = info["serial"]
@@ -953,7 +1024,7 @@ def apply_adb_refresh_rate(hz: int, adb_path: str | None = None, display_scaling
             f"settings put system peak_refresh_rate {hz}",
             f"settings put system min_refresh_rate {hz}",
         ]
-        mode_label = "Compresso / Display-Scaled" if scale_val else "Non compresso"
+        mode_label = "display-scaled" if scale_val else "uncompressed"
         mode_desc = f"Quest 3 {mode_label} (forceDisplayScaling={scale_val}) -> {hz} Hz"
     else:
         cmds = [
@@ -968,22 +1039,22 @@ def apply_adb_refresh_rate(hz: int, adb_path: str | None = None, display_scaling
 
     rc, out = _run_adb(adb, ["shell", "; ".join(cmds)], serial=serial, timeout=15)
     if rc != 0:
-        return False, f"ADB fallito su {serial}: {out}"
+        return False, f"ADB failed on {serial}: {out}"
     return True, f"ADB applicato su {info.get('device_name')} [{serial}]: {mode_desc}"
 
 
 def push_q1_module_adb(adb_path: str | None = None) -> tuple[bool, str]:
     zip_path = os.path.join(SCRIPT_DIR, "quest1_module", "q1_link_104hz.zip")
     if not os.path.isfile(zip_path):
-        return False, f"Modulo non trovato: {zip_path}"
+        return False, f"Module not found: {zip_path}"
     info = detect_adb_headset(adb_path)
     if not info.get("connected"):
-        return False, info.get("error", "Nessun visore collegato via ADB.")
+        return False, info.get("error", "No headset connected over ADB.")
     dest = "/sdcard/Download/q1_link_104hz.zip"
     rc, out = _run_adb(info["adb_path"], ["push", zip_path, dest], serial=info["serial"], timeout=25)
     if rc != 0:
-        return False, f"ADB push fallito: {out}"
-    return True, f"Modulo copiato in {dest} su {info['device_name']} [{info['serial']}]. Installalo da Magisk."
+        return False, f"ADB push failed: {out}"
+    return True, f"Module copied to {dest} on {info['device_name']} [{info['serial']}]. Install it from Magisk."
 
 
 def _parse_kv_fields(line: str) -> dict[str, str]:
@@ -999,27 +1070,49 @@ def _parse_kv_fields(line: str) -> dict[str, str]:
     return out
 
 
+def _read_log_text(path: str) -> str | None:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
 def diagnose_latest_log() -> dict[str, Any]:
     log_dir = get_oculus_local_dir()
-    logs = sorted(glob.glob(os.path.join(log_dir, "Service_*.txt")), key=os.path.getmtime, reverse=True)
-    if not logs:
-        return {"found": False, "error": f"Nessun log Service_*.txt trovato in {log_dir}"}
+    found = glob.glob(os.path.join(log_dir, "Service_*.txt"))
 
-    # Prefer the newest log that contains streaming stats, falling back to logs[0]
-    target_log = logs[0]
-    for cand in logs[:4]:
+    def _mtime(path: str) -> float:
         try:
-            with open(cand, "r", encoding="utf-8", errors="replace") as f:
-                txt = f.read()
-            if "oculus_pc_xrs_stats_event" in txt and "num_completed_frames" in txt:
-                target_log = cand
-                lines = txt.splitlines()
-                break
+            return os.path.getmtime(path)
         except OSError:
-            pass
-    else:
-        with open(target_log, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.read().splitlines()
+            return 0.0
+
+    candidates = sorted(found, key=_mtime, reverse=True)
+    if not candidates:
+        return {"found": False, "error": f"No Service_*.txt log found in {log_dir}"}
+
+    # Prefer the newest log that contains streaming stats, else the newest readable log.
+    target_log: str | None = None
+    lines: list[str] = []
+    for cand in candidates[:4]:
+        text = _read_log_text(cand)
+        if text is None:
+            continue
+        if "oculus_pc_xrs_stats_event" in text and "num_completed_frames" in text:
+            target_log, lines = cand, text.splitlines()
+            break
+    if target_log is None:
+        for cand in candidates:
+            text = _read_log_text(cand)
+            if text is not None:
+                target_log, lines = cand, text.splitlines()
+                break
+    if target_log is None:
+        return {
+            "found": False,
+            "error": f"No log in {log_dir} could be read (locked or no permission).",
+        }
 
     sessions = []
     stats_rows = []
@@ -1118,16 +1211,16 @@ def diagnose_latest_log() -> dict[str, Any]:
 
 def format_diagnose_report(diag: dict[str, Any]) -> str:
     if not diag.get("found"):
-        return diag.get("error", "Nessun log trovato.")
+        return diag.get("error", "No log found.")
     lines = [
         f"Log: {diag['log_path']}",
-        f"Drop 'encoder backup' totali nel log: {diag['encoder_backup_drops']}",
+        f"Total 'encoder backup' drops in the log: {diag['encoder_backup_drops']}",
     ]
     if diag["sessions"]:
-        lines.append("Ultima sessione: " + diag["sessions"][-1][-110:])
+        lines.append("Last session: " + diag["sessions"][-1][-110:])
     for i, w in enumerate(diag["windows"][-3:], 1):
         lines.append(
-            f"[Finestra #{i}] {w['hmd']} | {w['fps']} Hz (budget {w['budget_ms']:.2f}ms) | "
+            f"[Window #{i}] {w['hmd']} | {w['fps']} Hz (budget {w['budget_ms']:.2f}ms) | "
             f"{w['codec']} {w['encode_res']} @ {w['bitrate_mbps_p50']:.0f} Mbps (max {w['bitrate_mbps_max']})"
         )
         lines.append(
@@ -1139,7 +1232,7 @@ def format_diagnose_report(diag: dict[str, Any]) -> str:
             f"   Glitches(high_bitrate)={w['glitches_high_bitrate']}, "
             f"encoder_backups={w['encoder_backups']}, lost_pc_frames={w['lost_pc_presented_frames']}"
         )
-    lines.append("Valutazione:")
+    lines.append("Verdict:")
     for f_msg in diag["findings"]:
         lines.append(f"  * {f_msg}")
     return "\n".join(lines)
@@ -1174,17 +1267,17 @@ def format_status_report(asar_path: str, adb_path: str | None = None) -> str:
         f"  Path: {asar.get('path')}",
     ]
     if asar.get("error"):
-        lines.append(f"  Errore: {asar['error']}")
+        lines.append(f"  Error: {asar['error']}")
     else:
         lines.append(
-            f"  Versione Patch: {asar['version']} ({asar['patched']}/{asar['total']} ok, "
-            f"{asar['pending']} da aggiornare, {asar['unknown']} sconosciuti) | Backup: {asar['backup_exists']}"
+            f"  Patch version: {asar['version']} ({asar['patched']}/{asar['total']} ok, "
+            f"{asar['pending']} pending, {asar['unknown']} unknown) | Backup: {asar['backup_exists']}"
         )
     lines.append(
-        f"  UI Hook ({'presente' if hook['hook_exists'] else 'mancante'}): extraRates={hook.get('extraRates')}, activeHz={hook.get('activeHz')}"
+        f"  UI hook ({'present' if hook['hook_exists'] else 'missing'}): extraRates={hook.get('extraRates')}, activeHz={hook.get('activeHz')}"
     )
     lines.append("")
-    lines.append("=== Visore Collegato (ADB) ===")
+    lines.append("=== Connected headset (ADB) ===")
     if adb_info.get("connected"):
         lines.append(f"  {adb_info['device_name']} ({adb_info['device_code']}, serial {adb_info['serial']})")
         lines.append(
@@ -1193,13 +1286,13 @@ def format_status_report(asar_path: str, adb_path: str | None = None) -> str:
             f"debug.sf.refresh_rate={adb_info['sf_refresh_rate'] or '(unset)'}"
         )
     else:
-        lines.append(f"  {adb_info.get('error', 'Non collegato')}")
+        lines.append(f"  {adb_info.get('error', 'Not connected')}")
     return "\n".join(lines)
 
 
 def _infer_ui_rates(hz: int | None, family: str | None, explicit_rates: list[int] | None) -> list[int]:
     if explicit_rates:
-        rates = [r for r in explicit_rates if 72 <= r <= 240]
+        rates = [r for r in explicit_rates if 60 <= r <= 240]
     elif family and family in DEVICE_DEFAULT_RATES:
         rates = list(DEVICE_DEFAULT_RATES[family])
     elif hz is not None and hz > 125:
@@ -1208,7 +1301,7 @@ def _infer_ui_rates(hz: int | None, family: str | None, explicit_rates: list[int
         rates = list(DEVICE_DEFAULT_RATES["quest1"])
     else:
         rates = [hz] if hz and hz >= 72 else []
-    if hz is not None and 72 <= hz <= 240 and hz not in rates:
+    if hz is not None and 60 <= hz <= 240 and hz not in rates:
         rates.append(hz)
     return sorted(set(rates))
 
@@ -1238,10 +1331,13 @@ def apply_configuration(
 
     if encode_width is not None and encode_width > 0 and encode_width % 16 != 0:
         encode_width = (encode_width // 16) * 16
-        logs.append(f"EncodeWidth arrotondato al multiplo di 16 più vicino: {encode_width} px.")
+        logs.append(f"EncodeWidth rounded down to a multiple of 16: {encode_width} px.")
 
     if hz is not None and not (60 <= hz <= 240):
-        return False, [f"Refresh rate non valido: {hz} Hz (intervallo supportato: 60..240 Hz)."]
+        return False, [f"Invalid refresh rate: {hz} Hz (supported range: 60..240 Hz)."]
+
+    prev_registry = read_hkcu_remote_headset()
+    prev_hook = read_ui_hook_config()
 
     reg_payload = {
         "RefreshRate": hz,
@@ -1254,10 +1350,10 @@ def apply_configuration(
     }
     write_hkcu_remote_headset(reg_payload)
     if reset_mode:
-        logs.append("Rimossi tutti gli override personalizzati da HKCU\\Software\\Oculus\\RemoteHeadset.")
+        logs.append("Removed all custom overrides from HKCU\\Software\\Oculus\\RemoteHeadset.")
     else:
         logs.append(
-            "Registro PC aggiornato: "
+            "PC registry updated: "
             + ", ".join(f"{k}={v}" for k, v in reg_payload.items() if v is not None)
         )
 
@@ -1265,18 +1361,13 @@ def apply_configuration(
         if revert_ui:
             removed = remove_ui_hook_files()
             if removed:
-                logs.append("Rimossi file hook della UI in %LOCALAPPDATA%\\Oculus.")
+                logs.append("Removed the UI hook files in %LOCALAPPDATA%\\Oculus.")
         else:
-            existing = read_ui_hook_config()
-            write_ui_hook_files(existing.get("extraRates", []), None)
+            write_ui_hook_files(prev_hook.get("extraRates") or [], None)
     else:
         resolved_rates = _infer_ui_rates(hz, headset_family, ui_rates)
         write_ui_hook_files(resolved_rates, hz)
-        logs.append(f"Lista UI Meta Horizon aggiornata: {resolved_rates} Hz (attivo: {hz} Hz).")
-
-    if apply_adb and hz is not None:
-        ok_adb, msg_adb = apply_adb_refresh_rate(hz, adb_path=adb_path, display_scaling=display_scaling)
-        logs.append(msg_adb)
+        logs.append(f"Meta Horizon UI list updated: {resolved_rates} Hz (active: {hz} Hz).")
 
     elev_ops: dict[str, Any] = {}
     if revert_ui:
@@ -1285,18 +1376,18 @@ def apply_configuration(
             elev_ops["asar_action"] = "revert"
             elev_ops["asar_path"] = asar_path
         elif not asar_info.get("backup_exists"):
-            logs.append("Ripristino UI saltato: backup app.asar.bak non trovato.")
+            logs.append("UI restore skipped: app.asar.bak backup not found.")
         else:
-            logs.append("Meta Horizon UI già allo stato originale.")
+            logs.append("Meta Horizon UI is already at the original state.")
     elif patch_ui:
         asar_info = check_asar_status(asar_path)
         if asar_info.get("unknown", 0) > 0:
-            logs.append(f"Avviso patch UI: {asar_info.get('error') or 'pattern mismatch in app.asar'}")
+            logs.append(f"UI patch warning: {asar_info.get('error') or 'pattern mismatch in app.asar'}")
         elif asar_info.get("pending", 0) > 0:
             elev_ops["asar_action"] = "patch"
             elev_ops["asar_path"] = asar_path
         else:
-            logs.append(f"Meta Horizon UI già patchata V2 ({asar_info['patched']}/{asar_info['total']}).")
+            logs.append(f"Meta Horizon UI is already patched (V2 {asar_info['patched']}/{asar_info['total']}).")
 
     if asw_disabled is not None:
         current_asw = read_asw_disabled()
@@ -1311,7 +1402,28 @@ def apply_configuration(
         if msg_elev:
             logs.extend(msg_elev.splitlines())
         if not ok_elev:
+            rolled_back = True
+            try:
+                write_hkcu_remote_headset(prev_registry)
+                if prev_hook.get("hook_exists"):
+                    write_ui_hook_files(prev_hook.get("extraRates") or [], prev_hook.get("activeHz"))
+                else:
+                    remove_ui_hook_files()
+            except Exception as exc:
+                rolled_back = False
+                logs.append(f"Rollback failed: {exc}")
+            if rolled_back:
+                logs.append("Rolled back the registry and the UI hook because the elevated step did not finish.")
             return False, logs
+
+    if apply_adb:
+        if hz is None:
+            logs.append("ADB skipped: no refresh rate was selected.")
+        else:
+            ok_adb, msg_adb = apply_adb_refresh_rate(hz, adb_path=adb_path, display_scaling=display_scaling)
+            logs.append(msg_adb)
+            if not ok_adb:
+                return False, logs
 
     return True, logs
 
@@ -1368,6 +1480,7 @@ def make_web_handler(state: dict[str, Any]):
                     return
                 with open(ui_file, "rb") as f:
                     data = f.read()
+                data = data.replace(b"__API_TOKEN__", str(state.get("token") or "").encode("utf-8"))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
@@ -1401,19 +1514,51 @@ def make_web_handler(state: dict[str, Any]):
                 self.end_headers()
                 self.wfile.write(data)
                 return
-            if path == "/api/status":
+            if path in ("/api/status", "/api/diagnose"):
+                if not self._authorized():
+                    return
                 state["last_ping"] = time.monotonic()
                 state["connected_once"] = True
-                self._send_json(200, get_full_status(state["asar_path"], state["adb_path"]))
-                return
-            if path == "/api/diagnose":
-                state["last_ping"] = time.monotonic()
-                self._send_json(200, diagnose_latest_log())
+                try:
+                    if path == "/api/status":
+                        payload = get_full_status(state["asar_path"], state["adb_path"])
+                    else:
+                        payload = diagnose_latest_log()
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+                self._send_json(200, payload)
                 return
             self.send_error(404)
 
+        def _authorized(self) -> bool:
+            token = str(state.get("token") or "")
+            if not token:
+                return True
+            origin = self.headers.get("Origin")
+            expected = f"http://127.0.0.1:{self.server.server_address[1]}"
+            if origin and origin != expected:
+                self._send_json(403, {"ok": False, "logs": ["Cross-origin request refused."]})
+                return False
+            if self.headers.get("X-Api-Token", "") != token:
+                self._send_json(403, {"ok": False, "logs": ["Missing or invalid API token."]})
+                return False
+            return True
+
         def do_POST(self) -> None:
             path = urlparse(self.path).path
+            if path == "/api/shutdown":
+                self._send_json(200, {"ok": True})
+                state["shutdown_event"].set()
+                return
+            if not self._authorized():
+                return
+            try:
+                self._handle_post(path)
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "logs": [f"Server error: {exc}"]})
+
+        def _handle_post(self, path: str) -> None:
             asar_path = state["asar_path"]
             adb_path = state["adb_path"]
 
@@ -1423,20 +1568,25 @@ def make_web_handler(state: dict[str, Any]):
                 self._send_json(200, {"ok": True})
                 return
 
-            if path == "/api/shutdown":
-                self._send_json(200, {"ok": True})
-                state["shutdown_event"].set()
-                return
-
             if path == "/api/apply":
                 data = self._read_json()
-                hz = int(data["hz"]) if data.get("hz") is not None else None
-                bitrate = int(data["bitrate"]) if data.get("bitrate") is not None else None
-                width = int(data["encode_width"]) if data.get("encode_width") is not None else None
-                hevc = int(data.get("hevc", 0))
-                slices = int(data.get("num_slices", 5))
+                hz = as_int(data.get("hz"))
+                if hz is None or not (60 <= hz <= 240):
+                    self._send_json(400, {
+                        "ok": False,
+                        "logs": ["Refresh rate must be a number from 60 to 240 Hz."],
+                        "status": get_full_status(asar_path, adb_path),
+                    })
+                    return
+                bitrate = as_int(data.get("bitrate"))
+                width = as_int(data.get("encode_width"))
+                hevc = as_int(data.get("hevc"), 0) or 0
+                slices = as_int(data.get("num_slices"), 5) or 5
                 asw_disabled = 1 if data.get("asw_disabled", True) else 0
-                ui_rates = [int(x) for x in data.get("ui_rates", [])] if data.get("ui_rates") else None
+                raw_rates = data.get("ui_rates")
+                ui_rates = None
+                if isinstance(raw_rates, list):
+                    ui_rates = [r for r in (as_int(x) for x in raw_rates) if r is not None]
                 ok, logs = apply_configuration(
                     hz=hz,
                     bitrate=bitrate,
@@ -1485,7 +1635,10 @@ def make_web_handler(state: dict[str, Any]):
 
             if path == "/api/patch-ui":
                 data = self._read_json()
-                extra_rates = [int(x) for x in data.get("ui_rates", [90, 104])]
+                raw_rates = data.get("ui_rates")
+                if not isinstance(raw_rates, list):
+                    raw_rates = [90, 104]
+                extra_rates = [r for r in (as_int(x) for x in raw_rates) if r is not None]
                 reg = read_hkcu_remote_headset()
                 write_ui_hook_files(extra_rates, reg.get("RefreshRate"))
                 ok, msg = run_elevated_ops({"asar_action": "patch", "asar_path": asar_path})
@@ -1508,9 +1661,9 @@ def make_web_handler(state: dict[str, Any]):
                 q1_dir = os.path.join(SCRIPT_DIR, "quest1_module")
                 if sys.platform == "win32" and os.path.isdir(q1_dir):
                     subprocess.Popen(["explorer.exe", q1_dir])
-                    self._send_json(200, {"ok": True, "logs": [f"Aperta cartella {q1_dir}"]})
+                    self._send_json(200, {"ok": True, "logs": [f"Opened folder {q1_dir}"]})
                 else:
-                    self._send_json(200, {"ok": False, "logs": [f"Cartella non trovata: {q1_dir}"]})
+                    self._send_json(200, {"ok": False, "logs": [f"Folder not found: {q1_dir}"]})
                 return
 
             self.send_error(404)
@@ -1525,6 +1678,7 @@ def start_web_server(asar_path: str, adb_path: str | None) -> tuple[ThreadingHTT
         "shutdown_event": threading.Event(),
         "last_ping": time.monotonic(),
         "connected_once": False,
+        "token": secrets.token_urlsafe(24),
     }
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_web_handler(state))
     port = server.server_address[1]
@@ -1543,6 +1697,7 @@ def launch_web_gui(asar_path: str, adb_path: str | None) -> int:
     browser = _find_app_browser()
     profile_dir = tempfile.mkdtemp(prefix="mlhz_ui_")
     proc = None
+    started = time.monotonic()
 
     try:
         if browser is not None:
@@ -1567,6 +1722,9 @@ def launch_web_gui(asar_path: str, adb_path: str | None) -> int:
                         break
                 elif time.monotonic() - state["last_ping"] > 4.0:
                     break
+            if not state["connected_once"] and time.monotonic() - started > 60.0:
+                # The browser never opened the page; do not hang forever.
+                break
             if state["connected_once"] and (time.monotonic() - state["last_ping"] > 10.0):
                 break
             state["shutdown_event"].wait(0.4)
@@ -1651,9 +1809,9 @@ class UnlockerTkGUI:
 
         btn_row = ttk.Frame(main)
         btn_row.pack(fill="x", pady=(0, 10))
-        ttk.Button(btn_row, text="Applica e Riavvia", style="Accent.TButton", command=self._apply_ui).pack(side="left", padx=(0, 8))
-        ttk.Button(btn_row, text="Stato", command=self._status_ui).pack(side="left", padx=(0, 8))
-        ttk.Button(btn_row, text="Diagnostica", command=self._diagnose_ui).pack(side="left", padx=(0, 8))
+        ttk.Button(btn_row, text="Apply & Restart", style="Accent.TButton", command=self._apply_ui).pack(side="left", padx=(0, 8))
+        ttk.Button(btn_row, text="Status", command=self._status_ui).pack(side="left", padx=(0, 8))
+        ttk.Button(btn_row, text="Diagnose", command=self._diagnose_ui).pack(side="left", padx=(0, 8))
 
         self.console = scrolledtext.ScrolledText(main, height=18, bg="#0b0f14", fg="#c9d1d9", font=("Consolas", 9))
         self.console.pack(fill="both", expand=True)
@@ -1676,12 +1834,21 @@ class UnlockerTkGUI:
         self.console.insert("end", format_diagnose_report(diagnose_latest_log()))
 
     def _apply_ui(self) -> None:
+        try:
+            hz = int(self.var_hz.get())
+        except Exception:
+            hz = None
+        bitrate = as_int(self.var_bitrate.get())
+        width = as_int(self.var_width.get(), 0)
+        if hz is None or not (60 <= hz <= 240) or bitrate is None or width is None:
+            self.messagebox.showerror(APP_TITLE, "Refresh rate (60-240), bitrate and width must be numbers.")
+            return
         ok, msgs = apply_configuration(
-            hz=int(self.var_hz.get()),
-            bitrate=int(self.var_bitrate.get()),
+            hz=hz,
+            bitrate=bitrate,
             dbr=0,
             dbr_max=0,
-            encode_width=int(self.var_width.get()),
+            encode_width=width,
             hevc=0,
             num_slices=5,
             asw_disabled=1 if self.var_disable_asw.get() else 0,
@@ -1696,7 +1863,7 @@ class UnlockerTkGUI:
         self.console.delete("1.0", "end")
         self.console.insert("end", "\n".join(msgs))
         if ok:
-            self.messagebox.showinfo("Completato", "Configurazione applicata.")
+            self.messagebox.showinfo(APP_TITLE, "Configuration applied.")
 
 
 def launch_tk_gui(asar_path: str, adb_path: str | None) -> int:
@@ -1775,9 +1942,13 @@ def main(argv: list[str] | None = None) -> int:
         args.preset,
         args.hz is not None,
         args.bitrate is not None,
+        args.dbr is not None,
+        args.dbr_max is not None,
         args.encode_width is not None,
         args.codec is not None,
         args.slices is not None,
+        args.ui_rates,
+        args.display_scaling != "auto",
         args.disable_asw,
         args.enable_asw,
         args.apply_adb,
@@ -1787,6 +1958,10 @@ def main(argv: list[str] | None = None) -> int:
         args.reset,
     ])
     if args.gui or no_action_flags:
+        if not args.gui and (args.no_patch_ui or args.no_restart):
+            print("Nothing to apply: --no-patch-ui and --no-restart only modify another action.")
+            print("Add --hz, --preset, --dbr or another setting, or run without flags to open the GUI.")
+            return 2
         return launch_web_gui(asar_path, args.adb)
 
     if args.status:
@@ -1811,7 +1986,7 @@ def main(argv: list[str] | None = None) -> int:
             encode_width=None,
             hevc=None,
             num_slices=None,
-            asw_disabled=0 if args.enable_asw else None,
+            asw_disabled=1 if args.disable_asw else 0,
             patch_ui=False,
             revert_ui=args.revert_ui,
             apply_adb=False,
@@ -1830,12 +2005,8 @@ def main(argv: list[str] | None = None) -> int:
 
     hz = args.hz if args.hz is not None else (pr.hz if pr else current["RefreshRate"])
     bitrate = args.bitrate if args.bitrate is not None else (pr.bitrate if pr else current["BitrateMbps"])
-    dbr = args.dbr if args.dbr is not None else (0 if args.bitrate is not None else (pr.dbr if pr else current["DBR"]))
-    dbr_max = (
-        args.dbr_max
-        if args.dbr_max is not None
-        else (0 if args.bitrate is not None else (pr.dbr_max if pr else current["DBRMax"]))
-    )
+    dbr = args.dbr if args.dbr is not None else (pr.dbr if pr else current["DBR"])
+    dbr_max = args.dbr_max if args.dbr_max is not None else (pr.dbr_max if pr else current["DBRMax"])
     encode_width = (
         args.encode_width if args.encode_width is not None else (pr.encode_width if pr else current["EncodeWidth"])
     )
