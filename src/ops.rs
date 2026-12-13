@@ -132,6 +132,19 @@ pub fn format_status_report(asar_path: &Path, adb_path: Option<&str>) -> String 
         if let Some(reason) = &st.adb.unsupported_reason {
             lines.push(format!("  Warning: {reason}"));
         }
+        if st.adb.device_code.as_deref() == Some("seacliff") {
+            let oc_str = match st.adb.oc_module.as_deref() {
+                Some(m) => format!("{m} (panel max {} Hz)", st.adb.panel_max_fps.unwrap_or(120)),
+                None => format!("stock ({} Hz max)", st.adb.panel_max_fps.unwrap_or(90)),
+            };
+            let mod_str = match st.adb.timing_module_installed {
+                Some(true) => "installed",
+                Some(false) => "NOT installed (run --install-qpro-module for >90 Hz)",
+                None => "unknown (root needed for >90 Hz module)",
+            };
+            let cac = if st.adb.cac_mode.is_empty() { "default" } else { &st.adb.cac_mode };
+            lines.push(format!("  Quest Pro display OC: {oc_str} | cac_mode={cac} | Timing module: {mod_str}"));
+        }
     } else {
         lines.push(format!(
             "  {}",
@@ -160,11 +173,11 @@ pub fn apply_configuration(
     }
 
     if let Some(hz) = req.hz {
-        if !(60..=120).contains(&hz) {
+        if !(60..=180).contains(&hz) {
             return (
                 false,
                 vec![format!(
-                    "Invalid refresh rate: {hz} Hz (supported range for Quest 1 / Quest Pro: 60..120 Hz)."
+                    "Invalid refresh rate: {hz} Hz (supported range: 60..180 Hz)."
                 )],
             );
         }
@@ -248,6 +261,46 @@ pub fn apply_configuration(
                 }
             }
         }
+
+        if adb_info.device_code.as_deref() == Some("seacliff") {
+            if let Some(hz) = req.hz {
+                if hz > 90 && !req.force {
+                    let panel_max = adb_info.panel_max_fps.unwrap_or(90);
+                    if adb_info.oc_module.is_none() && panel_max < hz {
+                        return (
+                            false,
+                            vec![format!(
+                                "Stock Meta Quest Pro detected ({panel_max} Hz max). Applying {hz} Hz requires CreoleVR/quest-pro-display-overclock (qp_refresh120 up to 120 Hz or qp_refresh165 up to 180 Hz) installed in Magisk."
+                            )],
+                        );
+                    }
+                    if adb_info.oc_module.as_deref() == Some("qp_refresh120") && hz > 120 {
+                        return (
+                            false,
+                            vec![format!(
+                                "Quest Pro module qp_refresh120 is capped at 120 Hz ({hz} Hz requested). Replace it with qp_refresh165 from CreoleVR/quest-pro-display-overclock and reboot."
+                            )],
+                        );
+                    }
+                    if panel_max < hz {
+                        return (
+                            false,
+                            vec![format!(
+                                "Connected Quest Pro reports max {panel_max} Hz, below requested {hz} Hz."
+                            )],
+                        );
+                    }
+                    if adb_info.timing_module_installed == Some(false) {
+                        return (
+                            false,
+                            vec![
+                                "Quest Pro Link timing module (qpro_link_oc) is not installed on the headset. Click 'Install Quest Pro Timing Module' (or run --install-qpro-module) and reboot so Meta Horizon Link does not crash with 'No timing info'.".to_string(),
+                            ],
+                        );
+                    }
+                }
+            }
+        }
     }
 
     let prev_reg = read_hkcu_remote_headset();
@@ -294,10 +347,10 @@ pub fn apply_configuration(
         let mut r: Vec<u32> = explicit
             .iter()
             .copied()
-            .filter(|&x| (60..=120).contains(&x))
+            .filter(|&x| (60..=180).contains(&x))
             .collect();
         if let Some(hz) = req.hz {
-            if (60..=120).contains(&hz) && !r.contains(&hz) {
+            if (60..=180).contains(&hz) && !r.contains(&hz) {
                 r.push(hz);
             }
         }

@@ -89,6 +89,66 @@ pub const PRESETS: &[Preset] = &[
         ui_rates: &[72, 90],
     },
     Preset {
+        key: "qpro-120-locked",
+        headset_family: "questpro",
+        label: "Quest Pro - 120 Hz overclock",
+        description: "120 Hz USB Link (300 Mbps AVC, 3664px, requires qp_refresh120/165 + timing module)",
+        hz: Some(120),
+        bitrate: Some(300),
+        dbr: Some(0),
+        dbr_max: Some(0),
+        encode_width: Some(3664),
+        hevc: Some(0),
+        num_slices: Some(5),
+        asw_disabled: Some(1),
+        ui_rates: &[72, 90, 120],
+    },
+    Preset {
+        key: "qpro-144-locked",
+        headset_family: "questpro",
+        label: "Quest Pro - 144 Hz overclock",
+        description: "144 Hz USB Link (280 Mbps AVC, 3456px, requires qp_refresh165 + timing module)",
+        hz: Some(144),
+        bitrate: Some(280),
+        dbr: Some(0),
+        dbr_max: Some(0),
+        encode_width: Some(3456),
+        hevc: Some(0),
+        num_slices: Some(5),
+        asw_disabled: Some(1),
+        ui_rates: &[72, 90, 120, 144],
+    },
+    Preset {
+        key: "qpro-165-locked",
+        headset_family: "questpro",
+        label: "Quest Pro - 165 Hz overclock",
+        description: "165 Hz USB Link (260 Mbps AVC, 3200px, requires qp_refresh165 + timing module)",
+        hz: Some(165),
+        bitrate: Some(260),
+        dbr: Some(0),
+        dbr_max: Some(0),
+        encode_width: Some(3200),
+        hevc: Some(0),
+        num_slices: Some(5),
+        asw_disabled: Some(1),
+        ui_rates: &[72, 90, 120, 144, 165],
+    },
+    Preset {
+        key: "qpro-180-locked",
+        headset_family: "questpro",
+        label: "Quest Pro - 180 Hz overclock",
+        description: "180 Hz USB Link (240 Mbps AVC, 2944px, requires qp_refresh165 + timing module)",
+        hz: Some(180),
+        bitrate: Some(240),
+        dbr: Some(0),
+        dbr_max: Some(0),
+        encode_width: Some(2944),
+        hevc: Some(0),
+        num_slices: Some(5),
+        asw_disabled: Some(1),
+        ui_rates: &[72, 90, 120, 144, 165, 180],
+    },
+    Preset {
         key: "qpro-90-hq",
         headset_family: "questpro",
         label: "Quest Pro - 90 Hz high quality",
@@ -142,7 +202,7 @@ pub fn find_preset(key: &str) -> Option<&'static Preset> {
 pub fn default_ui_rates(family: Option<&str>, hz: Option<u32>) -> Vec<u32> {
     let mut rates: Vec<u32> = match family {
         Some("quest1") => vec![90, 104],
-        Some("questpro") => vec![72, 90],
+        Some("questpro") => vec![72, 90, 120, 144, 165, 180],
         _ => match hz {
             Some(90 | 102 | 104) => vec![90, 104],
             Some(v) if v >= 60 => vec![v],
@@ -150,7 +210,7 @@ pub fn default_ui_rates(family: Option<&str>, hz: Option<u32>) -> Vec<u32> {
         },
     };
     if let Some(h) = hz {
-        if (60..=120).contains(&h) && !rates.contains(&h) {
+        if (60..=180).contains(&h) && !rates.contains(&h) {
             rates.push(h);
         }
     }
@@ -162,7 +222,7 @@ pub fn default_ui_rates(family: Option<&str>, hz: Option<u32>) -> Vec<u32> {
 pub fn supported_headset_info(device_code: &str) -> Option<(&'static str, &'static str, u32, u32)> {
     match device_code.to_ascii_lowercase().as_str() {
         "monterey" => Some(("quest1", "Meta Quest 1", 60, 104)),
-        "seacliff" => Some(("questpro", "Meta Quest Pro", 60, 120)),
+        "seacliff" => Some(("questpro", "Meta Quest Pro", 60, 180)),
         _ => None,
     }
 }

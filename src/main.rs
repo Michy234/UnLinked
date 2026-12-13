@@ -1,5 +1,6 @@
 mod adb;
 mod asar;
+mod capnp;
 mod config;
 mod diagnostics;
 mod gui;
@@ -10,7 +11,7 @@ use std::env;
 use std::fs;
 use std::process;
 
-use adb::deploy_q1_timing_module;
+use adb::{deploy_q1_timing_module, deploy_qpro_timing_module};
 use asar::{check_asar_status, find_app_asar};
 use config::{find_preset, APP_TITLE, APP_VERSION, PRESETS};
 use diagnostics::{diagnose_latest_log, format_diagnose_report};
@@ -33,6 +34,7 @@ struct CliArgs {
     list_presets: bool,
     fix_launch: bool,
     install_q1_module: bool,
+    install_qpro_module: bool,
     preset: Option<String>,
     hz: Option<u32>,
     bitrate: Option<u32>,
@@ -69,6 +71,7 @@ impl CliArgs {
             || self.list_presets
             || self.fix_launch
             || self.install_q1_module
+            || self.install_qpro_module
             || self.preset.is_some()
             || self.hz.is_some()
             || self.bitrate.is_some()
@@ -110,6 +113,7 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
         list_presets: false,
         fix_launch: false,
         install_q1_module: false,
+        install_qpro_module: false,
         preset: None,
         hz: None,
         bitrate: None,
@@ -150,6 +154,7 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
             "--list-presets" => args.list_presets = true,
             "--fix-launch" => args.fix_launch = true,
             "--install-q1-module" => args.install_q1_module = true,
+            "--install-qpro-module" => args.install_qpro_module = true,
             "--disable-asw" => args.disable_asw = true,
             "--enable-asw" => args.enable_asw = true,
             "--patch-ui" => args.patch_ui = true,
@@ -270,10 +275,11 @@ GENERAL:
       --list-presets         List built-in Quest 1 and Quest Pro presets
       --fix-launch           1-click fix when Meta Horizon Link won't launch (clears RefreshRate & restarts OVRService)
       --install-q1-module    Push and install Quest 1 timing module (q1_link_104hz.zip) over ADB
+      --install-qpro-module  Generate and install Quest Pro timing module (qpro_link_oc.zip) over ADB
 
 CONFIGURATION:
       --preset <KEY>         Apply a built-in preset
-      --hz <60..120>         Target refresh rate in Hz
+      --hz <60..180>         Target refresh rate in Hz
       --bitrate <MBPS>       Fixed bitrate in Mbps
       --dbr <0|1>            Dynamic Bitrate toggle
       --dbr-max <MBPS>       Dynamic Bitrate cap (0 = disabled)
@@ -395,6 +401,19 @@ fn main() {
 
     if args.install_q1_module {
         match deploy_q1_timing_module(args.adb.as_deref()) {
+            Ok(msg) => {
+                println!("{msg}");
+                process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                process::exit(1);
+            }
+        }
+    }
+
+    if args.install_qpro_module {
+        match deploy_qpro_timing_module(args.adb.as_deref()) {
             Ok(msg) => {
                 println!("{msg}");
                 process::exit(0);

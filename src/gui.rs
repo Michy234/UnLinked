@@ -8,7 +8,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 
-use crate::adb::{deploy_q1_timing_module, extract_q1_module_and_open_folder, AdbStatus};
+use crate::adb::{
+    deploy_q1_timing_module, deploy_qpro_timing_module, extract_q1_module_and_open_folder,
+    AdbStatus,
+};
 use crate::asar::{check_asar_status, remove_ui_hook_files, write_ui_hook_files};
 use crate::config::{APP_TITLE, APP_VERSION, ICON_PNG};
 use crate::diagnostics::{diagnose_latest_log, DiagnoseReport};
@@ -67,21 +70,21 @@ impl HeadsetFamily {
     fn hz_list(self) -> &'static [u32] {
         match self {
             HeadsetFamily::Quest1 => &[72, 90, 104],
-            HeadsetFamily::QuestPro => &[72, 90],
+            HeadsetFamily::QuestPro => &[72, 90, 100, 110, 120, 144, 165, 180],
         }
     }
 
     fn max_hz(self) -> u32 {
         match self {
             HeadsetFamily::Quest1 => 104,
-            HeadsetFamily::QuestPro => 120,
+            HeadsetFamily::QuestPro => 180,
         }
     }
 
     fn default_ui_rates(self) -> &'static str {
         match self {
             HeadsetFamily::Quest1 => "90, 104",
-            HeadsetFamily::QuestPro => "72, 90",
+            HeadsetFamily::QuestPro => "72, 90, 120, 144, 165, 180",
         }
     }
 
@@ -93,7 +96,10 @@ impl HeadsetFamily {
             (HeadsetFamily::Quest1, h) if h > 95 => (110, 2352),
             (HeadsetFamily::Quest1, _) => (150, 2880),
             (HeadsetFamily::QuestPro, 72) => (350, 3968),
-            (HeadsetFamily::QuestPro, _) => (300, 3664),
+            (HeadsetFamily::QuestPro, h) if h <= 120 => (300, 3664),
+            (HeadsetFamily::QuestPro, h) if h <= 144 => (280, 3456),
+            (HeadsetFamily::QuestPro, h) if h <= 165 => (260, 3200),
+            (HeadsetFamily::QuestPro, _) => (240, 2944),
         }
     }
 
@@ -154,6 +160,37 @@ pub fn evaluate_apply_gate(adb: Option<&AdbStatus>, target_hz: u32) -> ApplyGate
             return ApplyGate {
                 allowed: false,
                 reason: "Install q1_link_104hz timing module first.".to_string(),
+            };
+        }
+    }
+    if adb.device_code.as_deref() == Some("seacliff") && target_hz > 90 {
+        let panel_max = adb.panel_max_fps.unwrap_or(90);
+        if adb.oc_module.is_none() && panel_max < target_hz {
+            return ApplyGate {
+                allowed: false,
+                reason: "Install CreoleVR/quest-pro-display-overclock (qp_refresh120/165) on Quest Pro first."
+                    .to_string(),
+            };
+        }
+        if adb.oc_module.as_deref() == Some("qp_refresh120") && target_hz > 120 {
+            return ApplyGate {
+                allowed: false,
+                reason: "qp_refresh120 is capped at 120 Hz; install qp_refresh165 for 144-180 Hz."
+                    .to_string(),
+            };
+        }
+        if panel_max < target_hz {
+            return ApplyGate {
+                allowed: false,
+                reason: format!(
+                    "Connected Quest Pro reports max {panel_max} Hz, below {target_hz} Hz."
+                ),
+            };
+        }
+        if adb.timing_module_installed == Some(false) {
+            return ApplyGate {
+                allowed: false,
+                reason: "Install qpro_link_oc timing module first.".to_string(),
             };
         }
     }
@@ -342,7 +379,7 @@ impl UnLinkedApp {
         self.ui_rates_text
             .split(',')
             .filter_map(|s| s.trim().parse::<u32>().ok())
-            .filter(|&n| (60..=120).contains(&n))
+            .filter(|&n| (60..=180).contains(&n))
             .collect()
     }
 
@@ -662,6 +699,61 @@ impl UnLinkedApp {
             });
             ui.add_space(8.0);
         }
+
+        let is_qpro = adb.connected && adb.device_code.as_deref() == Some("seacliff");
+        if is_qpro && self.hz > 90 {
+            let panel_max = adb.panel_max_fps.unwrap_or(90);
+            if (adb.oc_module.is_none() && panel_max < self.hz)
+                || (adb.oc_module.as_deref() == Some("qp_refresh120") && self.hz > 120)
+                || panel_max < self.hz
+            {
+                let msg = if adb.oc_module.as_deref() == Some("qp_refresh120") && self.hz > 120 {
+                    format!(
+                        "Quest Pro module qp_refresh120 supports up to 120 Hz ({} Hz selected). Install qp_refresh165 from CreoleVR/quest-pro-display-overclock in Magisk and reboot.",
+                        self.hz
+                    )
+                } else {
+                    format!(
+                        "Stock Meta Quest Pro detected ({panel_max} Hz max). Rates above 90 Hz require CreoleVR/quest-pro-display-overclock (qp_refresh120 up to 120 Hz or qp_refresh165 up to 180 Hz) installed in Magisk."
+                    )
+                };
+                banner_frame(WARN_AMBER).show(ui, |ui| {
+                    ui.label(RichText::new(msg).color(WARN_TEXT).size(12.5));
+                });
+                ui.add_space(8.0);
+            } else if adb.timing_module_installed == Some(false) {
+                banner_frame(WARN_AMBER).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(
+                                "Quest Pro Link timing module (qpro_link_oc) is not installed on the headset. Install it and reboot before applying >90 Hz in Meta Horizon Link.",
+                            )
+                            .color(WARN_TEXT)
+                            .size(12.5),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.busy,
+                                    egui::Button::new("Install Quest Pro Timing Module").fill(ACCENT),
+                                )
+                                .clicked()
+                            {
+                                self.spawn_action(
+                                    ctx,
+                                    "Quest Pro timing module deployment",
+                                    |_, adb_override| match deploy_qpro_timing_module(adb_override) {
+                                        Ok(m) => (true, vec![m]),
+                                        Err(e) => (false, vec![e]),
+                                    },
+                                );
+                            }
+                        });
+                    });
+                });
+                ui.add_space(8.0);
+            }
+        }
     }
 
     fn render_general(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -699,7 +791,7 @@ impl UnLinkedApp {
                 if headset_card(
                     &mut cols[1],
                     "Quest Pro",
-                    "72 / 90 Hz",
+                    "72 / 90 Hz stock | 100 - 180 Hz (CreoleVR OC)",
                     self.family == HeadsetFamily::QuestPro,
                 ) {
                     self.select_family(HeadsetFamily::QuestPro, true);
@@ -780,6 +872,21 @@ impl UnLinkedApp {
                             .size(12.0)
                             .color(TEXT_MUTED),
                         );
+                    });
+            } else if self.family == HeadsetFamily::QuestPro && self.hz > 90 {
+                ui.add_space(6.0);
+                let note_text = if self.hz > 120 {
+                    "Quest Pro 144-180 Hz requires CreoleVR qp_refresh165 + qpro_link_oc timing module. Direct mode disables color correction and may show faint LCD ghosting."
+                } else {
+                    "Quest Pro 100-120 Hz requires CreoleVR qp_refresh120 (or qp_refresh165) + qpro_link_oc Link timing module."
+                };
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(0x14, 0x15, 0x18))
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(note_text).size(12.0).color(TEXT_MUTED));
                     });
             }
 
@@ -1278,6 +1385,38 @@ impl UnLinkedApp {
 
         ui.add_space(10.0);
 
+        // Card 4: Quest Pro Link timing module
+        card_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("QUEST PRO LINK TIMING MODULE (qpro_link_oc)")
+                    .size(11.5)
+                    .strong()
+                    .color(TEXT_MUTED),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Pulls your Quest Pro xrs-hmdconfig.capnp.bin via root, extends it for 72..180 Hz, and installs qpro_link_oc via Magisk for use with CreoleVR/quest-pro-display-overclock.",
+                )
+                .size(12.5)
+                .color(TEXT_MUTED),
+            );
+            ui.add_space(8.0);
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Generate & Install via ADB"))
+                .clicked()
+            {
+                self.spawn_action(ctx, "Quest Pro timing module deployment", |_, adb| {
+                    match deploy_qpro_timing_module(adb) {
+                        Ok(m) => (true, vec![m]),
+                        Err(e) => (false, vec![e]),
+                    }
+                });
+            }
+        });
+
+        ui.add_space(10.0);
+
         // Output log box
         card_frame().show(ui, |ui| {
             ui.label(
@@ -1571,12 +1710,38 @@ mod tests {
         };
         assert!(evaluate_apply_gate(Some(&q1_ready), 104).allowed);
 
-        let qpro_ready = AdbStatus {
+        let qpro_stock = AdbStatus {
             connected: true,
             supported: true,
             device_code: Some("seacliff".to_string()),
+            panel_max_fps: Some(90),
+            oc_module: None,
             ..Default::default()
         };
-        assert!(evaluate_apply_gate(Some(&qpro_ready), 90).allowed);
+        assert!(evaluate_apply_gate(Some(&qpro_stock), 90).allowed);
+        assert!(!evaluate_apply_gate(Some(&qpro_stock), 120).allowed);
+
+        let qpro_120_no_mod = AdbStatus {
+            connected: true,
+            supported: true,
+            device_code: Some("seacliff".to_string()),
+            panel_max_fps: Some(120),
+            oc_module: Some("qp_refresh120".to_string()),
+            timing_module_installed: Some(false),
+            ..Default::default()
+        };
+        assert!(!evaluate_apply_gate(Some(&qpro_120_no_mod), 120).allowed);
+        assert!(!evaluate_apply_gate(Some(&qpro_120_no_mod), 165).allowed);
+
+        let qpro_165_ready = AdbStatus {
+            connected: true,
+            supported: true,
+            device_code: Some("seacliff".to_string()),
+            panel_max_fps: Some(180),
+            oc_module: Some("qp_refresh165".to_string()),
+            timing_module_installed: Some(true),
+            ..Default::default()
+        };
+        assert!(evaluate_apply_gate(Some(&qpro_165_ready), 180).allowed);
     }
 }

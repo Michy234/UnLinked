@@ -72,7 +72,7 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
       var cfg = readConfig();
       var regHz = readRegHz(cfg);
       var extras = Array.isArray(cfg.extraRates) ? cfg.extraRates.slice() : [];
-      if (typeof regHz === "number" && regHz >= 60 && regHz <= 120) {
+      if (typeof regHz === "number" && regHz >= 60 && regHz <= 180) {
         extras.push(regHz);
       }
 
@@ -84,7 +84,7 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
           var seen = {};
           arr.concat(extras).forEach(function (v) {
             var n = Number(v);
-            if (Number.isFinite(n) && n >= 60 && n <= 120) {
+            if (Number.isFinite(n) && n >= 60 && n <= 180) {
               seen[Math.round(n)] = true;
             }
           });
@@ -94,7 +94,7 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
         });
       }
 
-      if (typeof regHz === "number" && regHz >= 60 && regHz <= 120 && payload.settings && typeof payload.settings === "object") {
+      if (typeof regHz === "number" && regHz >= 60 && regHz <= 180 && payload.settings && typeof payload.settings === "object") {
         Object.keys(payload.settings).forEach(function (hid) {
           payload.settings[hid] = regHz;
         });
@@ -106,7 +106,7 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
   window._s = async function (fps, _headsetId) {
     try {
       var hz = Math.round(Number(fps));
-      if (!Number.isFinite(hz) || hz < 60 || hz > 120) return;
+      if (!Number.isFinite(hz) || hz < 60 || hz > 180) return;
       var cfg = readConfig();
       if (hz === 72) {
         try {
@@ -270,10 +270,10 @@ pub fn write_ui_hook_files(extra_rates: &[u32], active_hz: Option<u32>) -> Resul
     let mut clean: Vec<u32> = extra_rates
         .iter()
         .copied()
-        .filter(|&r| (60..=120).contains(&r))
+        .filter(|&r| (60..=180).contains(&r))
         .collect();
     if let Some(hz) = active_hz {
-        if (60..=120).contains(&hz) && !clean.contains(&hz) {
+        if (60..=180).contains(&hz) && !clean.contains(&hz) {
             clean.push(hz);
         }
     }

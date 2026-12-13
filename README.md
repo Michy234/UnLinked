@@ -11,7 +11,7 @@ UnLinked is a standalone Windows utility for Meta Horizon Link targeting Meta Qu
 | Headset | Requirements | What UnLinked configures |
 | :--- | :--- | :--- |
 | Meta Quest 1 (`monterey`) | 90 Hz / 104 Hz retimed boot image + root/Magisk | Verifies the retimed boot image via ADB, installs the bundled `quest1_module/q1_link_104hz.zip` (`xrs-hmdconfig.capnp.bin`) timing module, pushes Quest 1 refresh properties, and applies low-latency link settings up to 104 Hz |
-| Meta Quest Pro (`seacliff`) | USB debugging (ADB) enabled | Applies PC Link bitrate, encode width, codec, ASW, and ADB refresh rate settings (72 / 90 Hz, or custom timing tables on rooted units) |
+| Meta Quest Pro (`seacliff`) | USB debugging (ADB); root + [CreoleVR/quest-pro-display-overclock](https://github.com/CreoleVR/quest-pro-display-overclock) for 100 to 180 Hz | Applies PC Link bitrate, encode width, codec, ASW, and ADB refresh rate settings (72 / 90 Hz stock), detects `qp_refresh120` (100/110/120 Hz) and `qp_refresh165` (100 to 180 Hz), and generates the `qpro_link_oc` (`xrs-hmdconfig.capnp.bin`) Magisk timing module so Horizon Link accepts 100 to 180 Hz |
 
 Stock Quest 1 boot images cannot drive the display past 72 Hz, so UnLinked checks the connected Quest 1 panel timing over ADB and warns you if a retimed 90/104 Hz boot image is not installed yet.
 
@@ -47,14 +47,19 @@ UnLinked.exe --fix-launch
 :: Install the bundled Quest 1 90/104 Hz timing module over ADB
 UnLinked.exe --install-q1-module
 
+:: Generate and install the Quest Pro 100-180 Hz Link timing module over ADB (rooted)
+UnLinked.exe --install-qpro-module
+
 :: List built-in presets
 UnLinked.exe --list-presets
 
 :: Quest 1 (requires retimed boot image + q1_link_104hz module installed and rebooted)
 UnLinked.exe --preset q1-104-locked
 
-:: Quest Pro 90 Hz low-latency USB Link
+:: Quest Pro 90 Hz stock USB Link, or 120 / 180 Hz with CreoleVR overclock + qpro_link_oc
 UnLinked.exe --preset qpro-90-locked
+UnLinked.exe --preset qpro-120-locked
+UnLinked.exe --preset qpro-180-locked
 
 :: Restore stock registry settings, clean up the hook, and restore app.asar.bak
 UnLinked.exe --reset --revert-ui
@@ -79,7 +84,7 @@ The standalone executable is written to `target\release\UnLinked.exe`.
 
 ## Credits
 
-Built with the Gemini (Gemini 4 Neon) AI model and supervised by Michy234, with bug fixes contributed in pull request #1 by `bobbyjhonnu-afk`.
+Built with the Gemini (Gemini 4 Neon) AI model and supervised by Michy234, with bug fixes contributed in pull request #1 by `bobbyjhonnu-afk`, and Quest Pro 100-180 Hz display overclock support built around [CreoleVR/quest-pro-display-overclock](https://github.com/CreoleVR/quest-pro-display-overclock).
 
 ## Disclaimer
 
