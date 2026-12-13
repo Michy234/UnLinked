@@ -2,8 +2,8 @@ mod adb;
 mod asar;
 mod config;
 mod diagnostics;
+mod gui;
 mod ops;
-mod server;
 mod win32;
 
 use std::env;
@@ -17,7 +17,7 @@ use diagnostics::{diagnose_latest_log, format_diagnose_report};
 use ops::{
     apply_configuration, fix_link_wont_launch, format_status_report, reset_to_stock, ApplyRequest,
 };
-use server::launch_web_gui;
+use gui::launch_native_gui;
 use win32::{
     detach_own_console_if_gui, disable_std_handle_inheritance, execute_elevated_ops_direct,
     read_hkcu_remote_headset, ElevatedOps,
@@ -25,7 +25,6 @@ use win32::{
 
 struct CliArgs {
     gui: bool,
-    serve_only: bool,
     help: bool,
     version: bool,
     status: bool,
@@ -62,8 +61,7 @@ struct CliArgs {
 
 impl CliArgs {
     fn has_any_action(&self) -> bool {
-        self.serve_only
-            || self.help
+        self.help
             || self.version
             || self.status
             || self.diagnose
@@ -104,7 +102,6 @@ fn parse_str_flag(flag: &str, val: Option<String>) -> Result<String, String> {
 fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
     let mut args = CliArgs {
         gui: false,
-        serve_only: false,
         help: false,
         version: false,
         status: false,
@@ -147,7 +144,6 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
             "-h" | "--help" => args.help = true,
             "-V" | "--version" => args.version = true,
             "--gui" => args.gui = true,
-            "--serve-only" => args.serve_only = true,
             "--status" => args.status = true,
             "--diagnose" => args.diagnose = true,
             "--check-ui" => args.check_ui = true,
@@ -354,10 +350,6 @@ fn main() {
 
     let asar_path = find_app_asar(args.asar.as_deref());
 
-    if args.serve_only {
-        process::exit(launch_web_gui(&asar_path, args.adb.as_deref(), true));
-    }
-
     if args.list_presets {
         for pr in PRESETS {
             println!("{:<16} | {} | {}", pr.key, pr.label, pr.description);
@@ -372,7 +364,7 @@ fn main() {
             process::exit(2);
         }
         detach_own_console_if_gui();
-        process::exit(launch_web_gui(&asar_path, args.adb.as_deref(), false));
+        process::exit(launch_native_gui(&asar_path, args.adb.as_deref()));
     }
 
     if args.status {

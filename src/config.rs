@@ -7,9 +7,7 @@ pub const REMOTE_HEADSET_KEY: &str = r"Software\Oculus\RemoteHeadset";
 pub const OCULUS_HKLM_KEY: &str = r"Software\Oculus";
 pub const OCULUS_INSTALL_KEY: &str = r"SOFTWARE\Oculus VR, LLC\Oculus";
 
-pub const UI_HTML: &[u8] = include_bytes!("ui.html");
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
-pub const ICON_ICO: &[u8] = include_bytes!("../assets/icon.ico");
 pub const Q1_MODULE_ZIP: &[u8] = include_bytes!("../quest1_module/q1_link_104hz.zip");
 
 #[derive(Debug, Clone, Serialize)]

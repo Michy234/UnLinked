@@ -19,7 +19,7 @@ Quest 2, Quest 3, and Quest 3S are not supported because official Meta Horizon L
 
 ## What it does
 
-- Compiled native `UnLinked.exe` binary with zero runtime dependencies (written in Rust, with the local web UI, icon, and Quest 1 timing module embedded).
+- Compiled native `UnLinked.exe` binary with zero runtime dependencies (written in Rust using an embedded native desktop GUI and embedded Quest 1 timing module).
 - Requires an active ADB connection to your Quest 1 or Quest Pro before applying settings so the headset model, boot timing state, and ADB properties stay synchronized with PC Link.
 - Writes `HKCU\Software\Oculus\RemoteHeadset` (`RefreshRate`, `BitrateMbps`, `DBR`, `EncodeWidth`, `HEVC`, `NumSlices`) and `HKLM\Software\Oculus\AswDisabled`.
 - Patches `output/main.html` and `output/main.js` inside `app.asar` (creating an automatic `app.asar.bak` backup) and installs `%LOCALAPPDATA%\Oculus\meta_link_hz_hook.js` so unlocked refresh rates appear in Meta Horizon Client Graphics Preferences.
@@ -30,7 +30,7 @@ Quest 2, Quest 3, and Quest 3S are not supported because official Meta Horizon L
 
 ### Desktop UI
 
-Download or build `UnLinked.exe` and double-click it to open the desktop UI (served locally in Microsoft Edge app mode, with Chrome and default browser fallbacks).
+Download or build `UnLinked.exe` and double-click it to open the native desktop window.
 
 ### CLI examples
 
@@ -73,7 +73,7 @@ The standalone executable is written to `target\release\UnLinked.exe`.
 ## Included files
 
 - `UnLinked.exe` - prebuilt standalone Windows executable
-- `Cargo.toml`, `build.rs`, `src/` - Rust source code, Win32 API bindings, ASAR V2 patcher, ADB checks, and embedded desktop UI (`src/ui.html`)
+- `Cargo.toml`, `build.rs`, `src/` - Rust source code, native `egui` desktop UI (`src/gui.rs`), Win32 API bindings, ASAR V2 patcher, and ADB checks
 - `assets/icon.png` / `assets/icon.ico` - UnLinked application icons
 - `quest1_module/` - Quest 1 `q1_link_104hz.zip` Magisk timing module and original `xrs-hmdconfig.capnp.bin.orig` reference
 

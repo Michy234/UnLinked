@@ -31,7 +31,6 @@ fn push_dir_entry(buf: &mut Vec<u8>, id: u32, offset_or_subdir: u32) {
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=assets/icon.png");
-    println!("cargo:rerun-if-changed=src/ui.html");
     println!("cargo:rerun-if-changed=quest1_module/q1_link_104hz.zip");
 
     let ico_bytes = fs::read("assets/icon.ico").expect("assets/icon.ico not found");
