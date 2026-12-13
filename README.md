@@ -4,82 +4,83 @@
 
 <h1 align="center">UnLinked</h1>
 
-UnLinked is a lightweight Windows utility for Meta Horizon Link across Quest 1, Quest 2, Quest Pro, Quest 3, and Quest 3S. It unlocks custom refresh rates where supported by the headset's timing table, patches the Meta Horizon Client UI so custom rates appear in Graphics Preferences, pushes headset ADB refresh settings (including Quest 3 extended rates up to 207 Hz native / 240 Hz display-scaled), and analyzes OVRService logs for encoder/decoder latency bottlenecks.
+UnLinked is a standalone Windows utility for Meta Horizon Link targeting Meta Quest 1 (`monterey`) and Meta Quest Pro (`seacliff`). It manages `HKCU\Software\Oculus\RemoteHeadset` overrides, patches the Meta Horizon Client UI so unlocked refresh rates appear in Graphics Preferences, checks headset configuration over ADB, includes a one-click startup crash fix for Meta Horizon Link, and analyzes OVRService logs for encoder/decoder latency bottlenecks.
 
 ## Supported headsets
 
-| Headset | Meta Horizon Link limit | ADB display ceiling | Notes |
-| :--- | :--- | :--- | :--- |
-| Meta Quest 1 (`monterey`, rooted) | Up to 104 Hz (with included Magisk module) | 104 Hz | Includes `quest1_module/q1_link_104hz.zip` (`xrs-hmdconfig.capnp.bin`) and low-jitter encoder/bitrate profiles for the SD835 decoder |
-| Meta Quest 2 / Pro / 3S (stock) | 120 Hz | 120 Hz | Direct bitrate, encode width, ASW tuning, and Horizon Client UI support |
-| Meta Quest 3 (`eureka`, stock) | 120 Hz | 207 Hz (4128x2208 native), 240 Hz (3104x1664 display-scaled) | Stock Quest 3 firmware rejects >120 Hz on official Meta Horizon Link (`xrs-hmdconfig.capnp.bin` is read-only), so UnLinked pushes 144/207/240 Hz via ADB for standalone apps / ALVR while capping PC Link at 120 Hz to prevent OVRServer crashes |
+| Headset | Requirements | What UnLinked configures |
+| :--- | :--- | :--- |
+| Meta Quest 1 (`monterey`) | 90 Hz / 104 Hz retimed boot image + root/Magisk | Verifies the retimed boot image via ADB, installs the bundled `quest1_module/q1_link_104hz.zip` (`xrs-hmdconfig.capnp.bin`) timing module, pushes Quest 1 refresh properties, and applies low-latency link settings up to 104 Hz |
+| Meta Quest Pro (`seacliff`) | USB debugging (ADB) enabled | Applies PC Link bitrate, encode width, codec, ASW, and ADB refresh rate settings (72 / 90 Hz, or custom timing tables on rooted units) |
+
+Stock Quest 1 boot images cannot drive the display past 72 Hz, so UnLinked checks the connected Quest 1 panel timing over ADB and warns you if a retimed 90/104 Hz boot image is not installed yet.
+
+Quest 2, Quest 3, and Quest 3S are not supported because official Meta Horizon Link rejects custom timing tables on locked stock firmware.
 
 ## What it does
 
-- Writes `HKCU\Software\Oculus\RemoteHeadset\RefreshRate` along with fixed bitrate (`BitrateMbps`), `DBR`, `EncodeWidth`, `HEVC`, `NumSlices`, and `AswDisabled`.
-- Patches `output/main.html` and `output/main.js` inside `app.asar` (making an automatic `app.asar.bak` backup) and loads `%LOCALAPPDATA%\Oculus\meta_link_hz_hook.js` so unlocked refresh rates appear in Meta Horizon Client's Graphics Preferences and save back to the registry.
-- Pushes per-headset refresh properties over ADB (`debug.oculus.refreshRate`, `debug.oculus.forceDisplayScaling`, `debug.oculus.allRefreshRates`, and system refresh rate settings).
-- Parses `%LOCALAPPDATA%\Oculus\Service_*.txt` logs to detect `No timing info` startup aborts (`-6100`) and check NVENC encode, USB transfer, and headset hardware decode latency against the target frame budget.
-
-No third-party Python packages are required. The desktop UI runs through a local HTTP server opened in Microsoft Edge app mode (with Chrome, default browser, and `--tk-gui` fallbacks).
+- Compiled native `UnLinked.exe` binary with zero runtime dependencies (written in Rust, with the local web UI, icon, and Quest 1 timing module embedded).
+- Requires an active ADB connection to your Quest 1 or Quest Pro before applying settings so the headset model, boot timing state, and ADB properties stay synchronized with PC Link.
+- Writes `HKCU\Software\Oculus\RemoteHeadset` (`RefreshRate`, `BitrateMbps`, `DBR`, `EncodeWidth`, `HEVC`, `NumSlices`) and `HKLM\Software\Oculus\AswDisabled`.
+- Patches `output/main.html` and `output/main.js` inside `app.asar` (creating an automatic `app.asar.bak` backup) and installs `%LOCALAPPDATA%\Oculus\meta_link_hz_hook.js` so unlocked refresh rates appear in Meta Horizon Client Graphics Preferences.
+- Includes a one-click "Fix: Meta Horizon Link won't launch" recovery action (`--fix-launch`) that deletes `RefreshRate` from the registry, clears the hook active rate, terminates any hung client process, and restarts `OVRService`.
+- Reads `%LOCALAPPDATA%\Oculus\Service_*.txt` logs to detect `No timing info` (`-6100`) startup aborts and inspect NVENC encode, transfer, and headset hardware decode latency against the frame budget.
 
 ## Quick start
 
 ### Desktop UI
 
-Double-click `launch_gui.bat` or run:
-
-```bat
-python meta_link_hz_unlocker.py --gui
-```
+Download or build `UnLinked.exe` and double-click it to open the desktop UI (served locally in Microsoft Edge app mode, with Chrome and default browser fallbacks).
 
 ### CLI examples
 
 ```bat
 :: Inspect registry overrides, app.asar patch state, OVRService, and ADB device
-python meta_link_hz_unlocker.py --status
+UnLinked.exe --status
 
 :: Analyze OVRService logs for bottlenecks or timing aborts
-python meta_link_hz_unlocker.py --diagnose
+UnLinked.exe --diagnose
+
+:: Fix Meta Horizon Link failing to launch after a refresh rate change
+UnLinked.exe --fix-launch
+
+:: Install the bundled Quest 1 90/104 Hz timing module over ADB
+UnLinked.exe --install-q1-module
 
 :: List built-in presets
-python meta_link_hz_unlocker.py --list-presets
+UnLinked.exe --list-presets
 
-:: Quest 1 (rooted with 90/104 Hz kernel + q1_link_104hz module)
-python meta_link_hz_unlocker.py --preset q1-104-locked --apply-adb
+:: Quest 1 (requires retimed boot image + q1_link_104hz module installed and rebooted)
+UnLinked.exe --preset q1-104-locked
 
-:: Stock Quest 3 (keeps Link safe at 120 Hz; pushes 207 Hz native or 240 Hz scaled via ADB)
-python meta_link_hz_unlocker.py --preset q3-120 --apply-adb
-python meta_link_hz_unlocker.py --preset q3-207 --apply-adb
-python meta_link_hz_unlocker.py --preset q3-240 --apply-adb
+:: Quest Pro 90 Hz low-latency USB Link
+UnLinked.exe --preset qpro-90-locked
 
-:: ADB-only headset rate boost without touching PC Link settings
-python meta_link_hz_unlocker.py --hz 207 --adb-only
+:: Restore stock registry settings, clean up the hook, and restore app.asar.bak
+UnLinked.exe --reset --revert-ui
 ```
+
+## Building from source
+
+Install Rust (`x86_64-pc-windows-gnu` or `x86_64-pc-windows-msvc`) and run:
+
+```bat
+cargo build --release
+```
+
+The standalone executable is written to `target\release\UnLinked.exe`.
 
 ## Included files
 
-- `meta_link_hz_unlocker.py` - main CLI, registry/ADB/ASAR V2 patcher, telemetry parser, and local UI server
-- `ui.html` - local desktop web interface
-- `launch_gui.bat` - windowless launcher (`pythonw`)
-- `meta_link_cli.bat` - CLI helper wrapper
+- `UnLinked.exe` - prebuilt standalone Windows executable
+- `Cargo.toml`, `build.rs`, `src/` - Rust source code, Win32 API bindings, ASAR V2 patcher, ADB checks, and embedded desktop UI (`src/ui.html`)
 - `assets/icon.png` / `assets/icon.ico` - UnLinked application icons
-- `quest1_module/` - Quest 1 `xrs-hmdconfig.capnp.bin` Magisk module (`q1_link_104hz.zip`) and builder script
-
-## Restoring stock settings
-
-To remove all custom registry overrides, clean up the local hook, and restore `app.asar` from `app.asar.bak`:
-
-```bat
-python meta_link_hz_unlocker.py --reset --revert-ui
-```
-
-You can also click Reset to Stock in the desktop UI.
+- `quest1_module/` - Quest 1 `q1_link_104hz.zip` Magisk timing module and original `xrs-hmdconfig.capnp.bin.orig` reference
 
 ## Credits
 
-Built with the Gemini (Gemini 4 Neon) AI model and supervised by Michy234.
+Built with the Gemini (Gemini 4 Neon) AI model and supervised by Michy234, with bug fixes contributed in pull request #1 by `bobbyjhonnu-afk`.
 
 ## Disclaimer
 
-This software is provided as-is, without warranty of any kind. Running headset displays above stock refresh rates, modifying client bundles (`app.asar`), or changing ADB and system settings is done at your own risk. All responsibility for any hardware damage, instability, software issues, or data loss falls solely on the user.
+This software is provided as-is, without warranty of any kind. Running headset displays above stock refresh rates, flashing custom boot images, modifying client bundles (`app.asar`), or changing ADB and system settings is done at your own risk. All responsibility for any hardware damage, instability, software issues, or data loss falls solely on the user.

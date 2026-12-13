@@ -109,6 +109,28 @@
     .tab-pane { display: none; }
     .tab-pane.active { display: block; }
 
+    .banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      margin-bottom: 12px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: #17191e;
+      font-size: 12.5px;
+    }
+    .banner.show { display: flex; flex-wrap: wrap; }
+    .banner.warn {
+      border-color: rgba(210, 153, 34, 0.5);
+      color: #e3b341;
+    }
+    .banner.err {
+      border-color: rgba(218, 54, 51, 0.55);
+      color: #f87171;
+    }
+
     .panel {
       background: var(--panel);
       border: 1px solid var(--border);
@@ -133,10 +155,10 @@
 
     .headset-row {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(2, 1fr);
       gap: 8px;
     }
-    @media (max-width: 680px) { .headset-row { grid-template-columns: 1fr; } }
+    @media (max-width: 640px) { .headset-row { grid-template-columns: 1fr; } }
     .hs-btn {
       text-align: left;
       background: var(--ctrl);
@@ -327,6 +349,12 @@
       gap: 10px;
       flex-wrap: wrap;
     }
+    .actions-left, .actions-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
     .btn {
       border: 1px solid var(--border-strong);
       background: var(--ctrl);
@@ -338,7 +366,7 @@
       cursor: pointer;
     }
     .btn:hover { background: var(--ctrl-hover); }
-    .btn:disabled { opacity: 0.5; cursor: wait; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .btn-primary {
       background: var(--accent);
       border-color: var(--accent);
@@ -346,6 +374,10 @@
       padding: 8px 18px;
     }
     .btn-primary:hover { background: var(--accent-hover); }
+    .btn-warn {
+      border-color: rgba(210, 153, 34, 0.55);
+      color: #e3b341;
+    }
     .btn-sm { padding: 4px 10px; font-size: 12px; }
 
     .msg-strip {
@@ -437,7 +469,7 @@
       <div class="title-group">
         <img src="/icon.png" width="22" height="22" alt="" style="border-radius:5px;" />
         <h1>UnLinked</h1>
-        <span class="version">v2.0</span>
+        <span class="version">v3.0</span>
       </div>
       <div class="status-strip">
         <span class="stat-item"><span class="dot" id="dot-adb"></span><span id="pill-adb">ADB: checking</span></span>
@@ -454,6 +486,20 @@
 
     <!-- TAB 1: GENERAL -->
     <section id="tab-general" class="tab-pane active">
+      <div class="banner" id="banner-adb">
+        <span id="banner-adb-text"></span>
+        <button class="btn btn-sm" id="btn-retry-adb">Re-check ADB</button>
+      </div>
+
+      <div class="banner warn" id="banner-q1-boot">
+        <span id="banner-q1-boot-text"></span>
+      </div>
+
+      <div class="banner warn" id="banner-q1-mod">
+        <span id="banner-q1-mod-text"></span>
+        <button class="btn btn-sm btn-primary" id="btn-install-q1-banner">Install Timing Module</button>
+      </div>
+
       <div class="panel">
         <div class="panel-row">
           <span class="section-label">Headset</span>
@@ -462,15 +508,11 @@
         <div class="headset-row">
           <button class="hs-btn selected" data-family="quest1">
             <strong>Quest 1</strong>
-            <span>72 / 90 / 104 Hz</span>
+            <span>72 / 90 / 104 Hz (retimed boot + module)</span>
           </button>
-          <button class="hs-btn" data-family="quest2">
-            <strong>Quest 2 / Pro / 3S</strong>
-            <span>72 / 90 / 120 Hz</span>
-          </button>
-          <button class="hs-btn" data-family="quest3">
-            <strong>Quest 3</strong>
-            <span>Link &lt;=120 Hz / ADB up to 240 Hz</span>
+          <button class="hs-btn" data-family="questpro">
+            <strong>Quest Pro</strong>
+            <span>72 / 90 Hz</span>
           </button>
         </div>
       </div>
@@ -483,9 +525,9 @@
         <div class="hz-bar" id="hz-pills"></div>
 
         <div class="slider-row">
-          <input type="range" id="hz-slider" min="60" max="240" value="104" />
+          <input type="range" id="hz-slider" min="60" max="120" value="104" />
           <div class="hz-num-wrap">
-            <input type="number" id="hz-num" min="60" max="240" value="104" />
+            <input type="number" id="hz-num" min="60" max="120" value="104" />
             <span>Hz</span>
           </div>
         </div>
@@ -535,15 +577,7 @@
               <option value="5" selected>5</option>
             </select>
           </div>
-          <div class="field">
-            <label for="inp-scaling">Quest 3 ADB Scaling</label>
-            <select id="inp-scaling">
-              <option value="auto" selected>Auto (&le;207 Off, &gt;207 On)</option>
-              <option value="off">Off (Uncompressed 4128x2208)</option>
-              <option value="on">On (Display-Scaled 3104x1664)</option>
-            </select>
-          </div>
-          <div class="field">
+          <div class="field" style="grid-column: span 2;">
             <label for="inp-ui-rates">UI Refresh List (Hz)</label>
             <input type="text" id="inp-ui-rates" value="90, 104" />
           </div>
@@ -551,13 +585,17 @@
         <div class="adv-checks">
           <label><input type="checkbox" id="chk-asw" checked /> Disable ASW</label>
           <label><input type="checkbox" id="chk-restart" checked /> Restart OVRService</label>
-          <label><input type="checkbox" id="chk-force-link" /> Force PC Link override &gt;120 Hz (rooted xrs-hmdconfig only)</label>
         </div>
       </details>
 
       <div class="actions">
-        <button class="btn" id="btn-reset">Reset to Stock</button>
-        <button class="btn btn-primary" id="btn-apply">Apply &amp; Restart</button>
+        <div class="actions-left">
+          <button class="btn" id="btn-reset">Reset to Stock</button>
+          <button class="btn btn-warn" id="btn-fix-launch" title="Clears the RefreshRate override that prevents Meta Horizon Link from launching and restarts OVRService">Fix: Meta Horizon Link won't launch</button>
+        </div>
+        <div class="actions-right">
+          <button class="btn btn-primary" id="btn-apply">Apply &amp; Restart</button>
+        </div>
       </div>
 
       <div class="msg-strip" id="apply-toast">
@@ -630,6 +668,18 @@
     <section id="tab-tools" class="tab-pane">
       <div class="panel">
         <div class="panel-row">
+          <span class="section-label">Meta Horizon Link Won't Launch</span>
+        </div>
+        <p style="margin:0 0 10px; color:var(--muted);">
+          If Meta Horizon Link hangs on startup or fails to open after changing refresh rate, clears <code>RefreshRate</code> from the registry, kills any hung client process, and restarts <code>OVRService</code>.
+        </p>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-warn btn-sm" id="btn-fix-launch-tools">Fix: Meta Horizon Link won't launch</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-row">
           <span class="section-label">Meta Horizon Client UI (app.asar)</span>
         </div>
         <p style="margin:0 0 10px; color:var(--muted);" id="ui-detail">Checking status...</p>
@@ -641,13 +691,13 @@
 
       <div class="panel">
         <div class="panel-row">
-          <span class="section-label">Quest 1 Magisk Module (q1_link_104hz.zip)</span>
+          <span class="section-label">Quest 1 Timing Module (q1_link_104hz.zip)</span>
         </div>
         <p style="margin:0 0 10px; color:var(--muted);">
-          Extends <code>xrs-hmdconfig.capnp.bin</code> to expose 90 / 104 Hz on rooted Quest 1 headsets.
+          Extends <code>xrs-hmdconfig.capnp.bin</code> to expose 90 / 104 Hz on rooted Quest 1 headsets running a retimed boot image.
         </p>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button class="btn btn-sm" id="btn-push-q1">Push via ADB</button>
+          <button class="btn btn-sm" id="btn-push-q1">Install via ADB</button>
           <button class="btn btn-sm" id="btn-open-q1">Open Folder</button>
         </div>
       </div>
@@ -660,9 +710,17 @@
   </div>
 
   <script>
+    const API_TOKEN = "__API_TOKEN__";
+    function apiFetch(path, options) {
+      const opts = Object.assign({ cache: "no-store" }, options || {});
+      opts.headers = Object.assign({ "X-Api-Token": API_TOKEN }, opts.headers || {});
+      return fetch(path, opts);
+    }
+
     const FAMILY_CONFIG = {
       quest1: {
         hzList: [72, 90, 104],
+        maxHz: 104,
         uiRates: "90, 104",
         presets: {
           locked: { hz: 104, bitrate: 110, width: 2352 },
@@ -674,38 +732,23 @@
           104: { bitrate: 110, width: 2352 },
         }
       },
-      quest2: {
-        hzList: [72, 90, 120],
-        uiRates: "80, 90, 120",
+      questpro: {
+        hzList: [72, 90],
+        maxHz: 120,
+        uiRates: "72, 90",
         presets: {
-          locked: { hz: 120, bitrate: 300, width: 3664 },
-          hq:     { hz: 120, bitrate: 450, width: 3968 },
+          locked: { hz: 90, bitrate: 300, width: 3664 },
+          hq:     { hz: 90, bitrate: 450, width: 3968 },
         },
         byHz: {
-          72:  { bitrate: 300, width: 3664 },
+          72:  { bitrate: 350, width: 3968 },
           90:  { bitrate: 300, width: 3664 },
           120: { bitrate: 300, width: 3664 },
-        }
-      },
-      quest3: {
-        hzList: [72, 90, 120, 144, 207, 240],
-        uiRates: "120",
-        presets: {
-          locked: { hz: 120, bitrate: 350, width: 3968 },
-          hq:     { hz: 207, bitrate: 250, width: 2880 },
-        },
-        byHz: {
-          72:  { bitrate: 350, width: 4128 },
-          90:  { bitrate: 350, width: 4128 },
-          120: { bitrate: 350, width: 3968 },
-          144: { bitrate: 350, width: 3680 },
-          207: { bitrate: 250, width: 2880 },
-          240: { bitrate: 220, width: 2560 },
         }
       }
     };
 
-    let state = { family: "quest1", quality: "locked", hz: 104 };
+    let state = { family: "quest1", quality: "locked", hz: 104, adb: null };
     const $ = id => document.getElementById(id);
 
     function appendLog(lines) {
@@ -739,35 +782,78 @@
       });
     }
 
+    function updateBannersAndApplyState() {
+      const adb = state.adb || {};
+      const adbBanner = $("banner-adb");
+      const q1BootBanner = $("banner-q1-boot");
+      const q1ModBanner = $("banner-q1-mod");
+      const applyBtn = $("btn-apply");
+
+      adbBanner.className = "banner";
+      q1BootBanner.className = "banner warn";
+      q1ModBanner.className = "banner warn";
+
+      let canApply = true;
+      let disableReason = "";
+
+      if (!adb.connected) {
+        adbBanner.className = "banner show warn";
+        $("banner-adb-text").textContent =
+          (adb.error || "No headset connected over ADB.") +
+          " Connect your Meta Quest 1 or Meta Quest Pro over USB with ADB enabled before applying.";
+        canApply = false;
+        disableReason = "Connect a Quest 1 or Quest Pro over ADB first.";
+      } else if (!adb.supported) {
+        adbBanner.className = "banner show err";
+        $("banner-adb-text").textContent =
+          adb.unsupported_reason || "Unsupported headset connected. Only Meta Quest 1 and Meta Quest Pro are supported.";
+        canApply = false;
+        disableReason = "Unsupported headset.";
+      }
+
+      const isQ1Connected = adb.connected && adb.device_code === "monterey";
+      if (isQ1Connected && adb.retimed_boot_detected === false) {
+        q1BootBanner.className = "banner show warn";
+        $("banner-q1-boot-text").textContent =
+          "Stock Quest 1 boot image detected (display max: " + (adb.panel_max_fps || 72) +
+          " Hz). You must flash a 90 Hz / 104 Hz retimed boot image on this Quest 1 before using rates above 72 Hz.";
+        if (state.hz > 72) {
+          canApply = false;
+          disableReason = "Install a 90/104 Hz retimed boot image on Quest 1 first.";
+        }
+      }
+
+      if (isQ1Connected && adb.retimed_boot_detected !== false && adb.timing_module_installed === false) {
+        q1ModBanner.className = "banner show warn";
+        $("banner-q1-mod-text").textContent =
+          "Quest 1 timing module (q1_link_104hz) is not installed on the headset. Install it and reboot before applying 90/104 Hz.";
+        if (state.hz > 72) {
+          canApply = false;
+          disableReason = "Install q1_link_104hz timing module first.";
+        }
+      }
+
+      applyBtn.disabled = !canApply;
+      applyBtn.title = disableReason;
+    }
+
     function updateTechNote() {
       const note = $("mode-note");
-      const scaling = $("inp-scaling").value;
-      const forceLink = $("chk-force-link").checked;
-      const hz = state.hz;
-      if (state.family === "quest3") {
-        const scaleDesc = (hz > 207 || scaling === "on")
-          ? "forceDisplayScaling=1 (3104x1664 display-scaled, max 240 Hz)"
-          : "forceDisplayScaling=0 (4128x2208 uncompressed, max 207 Hz)";
-        if (hz > 120 && !forceLink) {
-          note.className = "tech-note show warn";
-          note.textContent = `Stock Quest 3: Meta Horizon Link caps at 120 Hz (xrs-hmdconfig). Applying pushes ${hz} Hz via ADB (${scaleDesc}) for standalone / ALVR while keeping PC Link at 120 Hz so OVRServer stays stable.`;
-        } else if (hz > 207 || scaling === "on") {
-          note.className = "tech-note show warn";
-          note.textContent = `Quest 3 ${hz} Hz: ${scaleDesc}.`;
-        } else if (hz > 120) {
-          note.className = "tech-note show";
-          note.textContent = `Quest 3 ${hz} Hz: ${scaleDesc}.`;
-        } else {
-          note.className = "tech-note";
-        }
+      if (state.family === "quest1" && state.hz > 72) {
+        note.className = "tech-note show";
+        note.textContent = "Quest 1 >72 Hz requires a 90/104 Hz retimed boot image and the q1_link_104hz Magisk timing module.";
       } else {
         note.className = "tech-note";
       }
       $("adv-summary").textContent = `${$("inp-bitrate").value} Mbps / ${$("inp-width").value}px`;
+      updateBannersAndApplyState();
     }
 
     function selectHz(hz, applyRecommended) {
-      state.hz = Math.max(60, Math.min(240, Number(hz) || 72));
+      const maxForFamily = FAMILY_CONFIG[state.family].maxHz;
+      state.hz = Math.max(60, Math.min(maxForFamily, Number(hz) || 72));
+      $("hz-slider").max = String(maxForFamily);
+      $("hz-num").max = String(maxForFamily);
       $("hz-slider").value = state.hz;
       $("hz-num").value = state.hz;
       if (applyRecommended) {
@@ -775,9 +861,6 @@
         if (rec) {
           $("inp-bitrate").value = rec.bitrate;
           $("inp-width").value = rec.width;
-        } else if (state.hz > 207) {
-          $("inp-bitrate").value = 220;
-          $("inp-width").value = 2560;
         }
       }
       renderHzButtons();
@@ -785,6 +868,7 @@
     }
 
     function selectFamily(fam, applyPreset) {
+      if (!FAMILY_CONFIG[fam]) fam = "quest1";
       state.family = fam;
       document.querySelectorAll(".hs-btn").forEach(c => {
         c.classList.toggle("selected", c.dataset.family === fam);
@@ -815,13 +899,17 @@
 
     async function refreshStatus(syncFields) {
       try {
-        const res = await fetch("/api/status");
+        const res = await apiFetch("/api/status");
         const st = await res.json();
 
         const adb = st.adb || {};
-        if (adb.connected) {
+        state.adb = adb;
+        if (adb.connected && adb.supported) {
           $("dot-adb").className = "dot ok";
           $("pill-adb").textContent = `ADB: ${adb.device_name} (${adb.refresh_rate || "?"} Hz)`;
+        } else if (adb.connected && !adb.supported) {
+          $("dot-adb").className = "dot err";
+          $("pill-adb").textContent = `ADB: unsupported (${adb.device_name || adb.device_code || "?"})`;
         } else {
           $("dot-adb").className = "dot warn";
           $("pill-adb").textContent = "ADB: disconnected";
@@ -848,7 +936,7 @@
         }
 
         if (syncFields) {
-          if (adb.connected && adb.headset_family && FAMILY_CONFIG[adb.headset_family]) {
+          if (adb.connected && adb.supported && adb.headset_family && FAMILY_CONFIG[adb.headset_family]) {
             selectFamily(adb.headset_family, false);
           }
           const reg = st.registry || {};
@@ -857,57 +945,62 @@
           if (reg.EncodeWidth != null) $("inp-width").value = reg.EncodeWidth;
           if (reg.HEVC != null) $("inp-codec").value = String(reg.HEVC);
           if (reg.NumSlices != null) $("inp-slices").value = String(reg.NumSlices);
-          $("chk-asw").checked = st.asw_disabled !== 0;
+          $("chk-asw").checked = st.asw_disabled === 1;
           if (hook.extraRates && hook.extraRates.length) {
             $("inp-ui-rates").value = hook.extraRates.join(", ");
           }
-          updateTechNote();
         }
+        updateTechNote();
       } catch (e) {
         appendLog("Status error: " + e);
       }
     }
 
     async function runDiagnose() {
-      const res = await fetch("/api/diagnose");
-      const d = await res.json();
-      if (!d.found) {
+      try {
+        const res = await apiFetch("/api/diagnose");
+        const d = await res.json();
+        if (!d.found) {
+          $("diag-verdict").className = "verdict warn";
+          $("diag-verdict").textContent = d.error || "No log found.";
+          return;
+        }
+        const verdict = (d.findings || []).join(" ");
+        $("diag-verdict").className = "verdict " + (verdict.includes("BOTTLENECK") || verdict.includes("MISMATCH") ? "warn" : "ok");
+        $("diag-verdict").textContent = verdict;
+
+        if (!d.windows || !d.windows.length) return;
+        const w = d.windows[d.windows.length - 1];
+        const budget = w.budget_ms || 10;
+        const maxScale = Math.max(budget * 1.45, w.decode_p95_ms * 1.1, 14);
+        const budgetPct = Math.min(95, (budget / maxScale) * 100);
+
+        $("kpi-fps").textContent = `${w.fps} Hz (${budget.toFixed(2)} ms)`;
+        $("kpi-stream").textContent = `${w.codec} ${w.encode_res} @ ${w.bitrate_mbps_p50} Mbps`;
+        $("kpi-drops").textContent = `${w.glitches_high_bitrate} / ${w.lost_pc_presented_frames}`;
+
+        const setBar = (fillId, mkId, lblId, p50, p95, defaultColor) => {
+          const pct = Math.min(100, (p95 / maxScale) * 100);
+          const fill = $(fillId);
+          fill.style.width = pct.toFixed(1) + "%";
+          fill.style.background = p95 > budget ? "#da3633" : (p95 > budget * 0.9 ? "#d29922" : defaultColor);
+          $(mkId).style.left = budgetPct.toFixed(1) + "%";
+          $(lblId).textContent = `p50 ${p50.toFixed(2)} ms / p95 ${p95.toFixed(2)} ms (budget ${budget.toFixed(2)} ms)`;
+        };
+
+        setBar("bar-enc", "mk-enc", "lbl-enc", w.encode_p50_ms, w.encode_p95_ms, "#2f6feb");
+        setBar("bar-tx", "mk-tx", "lbl-tx", w.transfer_p50_ms, w.transfer_p95_ms, "#38bdf8");
+        setBar("bar-dec", "mk-dec", "lbl-dec", w.decode_p50_ms, w.decode_p95_ms, "#2ea043");
+      } catch (e) {
         $("diag-verdict").className = "verdict warn";
-        $("diag-verdict").textContent = d.error || "No log found.";
-        return;
+        $("diag-verdict").textContent = "Diagnostics error: " + e;
       }
-      const verdict = (d.findings || []).join(" ");
-      $("diag-verdict").className = "verdict " + (verdict.includes("BOTTLENECK") || verdict.includes("COLLO") ? "warn" : "ok");
-      $("diag-verdict").textContent = verdict;
-
-      if (!d.windows || !d.windows.length) return;
-      const w = d.windows[d.windows.length - 1];
-      const budget = w.budget_ms || 10;
-      const maxScale = Math.max(budget * 1.45, w.decode_p95_ms * 1.1, 14);
-      const budgetPct = Math.min(95, (budget / maxScale) * 100);
-
-      $("kpi-fps").textContent = `${w.fps} Hz (${budget.toFixed(2)} ms)`;
-      $("kpi-stream").textContent = `${w.codec} ${w.encode_res} @ ${w.bitrate_mbps_p50} Mbps`;
-      $("kpi-drops").textContent = `${w.glitches_high_bitrate} / ${w.lost_pc_presented_frames}`;
-
-      const setBar = (fillId, mkId, lblId, p50, p95, defaultColor) => {
-        const pct = Math.min(100, (p95 / maxScale) * 100);
-        const fill = $(fillId);
-        fill.style.width = pct.toFixed(1) + "%";
-        fill.style.background = p95 > budget ? "#da3633" : (p95 > budget * 0.9 ? "#d29922" : defaultColor);
-        $(mkId).style.left = budgetPct.toFixed(1) + "%";
-        $(lblId).textContent = `p50 ${p50.toFixed(2)} ms / p95 ${p95.toFixed(2)} ms (budget ${budget.toFixed(2)} ms)`;
-      };
-
-      setBar("bar-enc", "mk-enc", "lbl-enc", w.encode_p50_ms, w.encode_p95_ms, "#2f6feb");
-      setBar("bar-tx", "mk-tx", "lbl-tx", w.transfer_p50_ms, w.transfer_p95_ms, "#38bdf8");
-      setBar("bar-dec", "mk-dec", "lbl-dec", w.decode_p50_ms, w.decode_p95_ms, "#2ea043");
     }
 
     async function postAction(endpoint, body, btn) {
       if (btn) btn.disabled = true;
       try {
-        const res = await fetch(endpoint, {
+        const res = await apiFetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body || {}),
@@ -916,8 +1009,12 @@
         appendLog(data.logs || []);
         await refreshStatus(false);
         return data;
+      } catch (e) {
+        appendLog("Request failed: " + e);
+        return { ok: false, logs: ["Request failed: " + e] };
       } finally {
         if (btn) btn.disabled = false;
+        updateBannersAndApplyState();
       }
     }
 
@@ -941,18 +1038,18 @@
 
     $("hz-slider").oninput = e => { selectQuality("custom"); selectHz(Number(e.target.value), true); };
     $("hz-num").onchange = e => { selectQuality("custom"); selectHz(Number(e.target.value), true); };
-    $("inp-scaling").onchange = updateTechNote;
     $("inp-bitrate").onchange = updateTechNote;
     $("inp-width").onchange = updateTechNote;
-    $("chk-force-link").onchange = updateTechNote;
 
-    $("btn-detect").onclick = async () => {
+    const triggerDetect = async () => {
       await refreshStatus(true);
-      showToast(true, "ADB detection", [$("pill-adb").textContent]);
+      showToast(Boolean(state.adb && state.adb.connected && state.adb.supported), "ADB detection", [$("pill-adb").textContent]);
     };
+    $("btn-detect").onclick = triggerDetect;
+    $("btn-retry-adb").onclick = triggerDetect;
 
     $("btn-apply").onclick = async () => {
-      const uiRates = $("inp-ui-rates").value.split(",").map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n) && n >= 72 && n <= 240);
+      const uiRates = $("inp-ui-rates").value.split(",").map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n) && n >= 60 && n <= 120);
       const payload = {
         headset_family: state.family,
         hz: state.hz,
@@ -960,16 +1057,14 @@
         encode_width: parseInt($("inp-width").value, 10) || 0,
         hevc: parseInt($("inp-codec").value, 10) || 0,
         num_slices: parseInt($("inp-slices").value, 10) || 5,
-        display_scaling: $("inp-scaling").value,
         ui_rates: uiRates,
         asw_disabled: $("chk-asw").checked,
         patch_ui: $("chk-patch-ui").checked,
         apply_adb: $("chk-adb").checked,
         restart_service: $("chk-restart").checked,
-        force_link_hz: $("chk-force-link").checked,
       };
       const res = await postAction("/api/apply", payload, $("btn-apply"));
-      showToast(res.ok, res.ok ? `Applied ${state.hz} Hz` : "Completed with warnings", res.logs);
+      showToast(res.ok, res.ok ? `Applied ${state.hz} Hz` : "Apply failed", res.logs);
     };
 
     $("btn-reset").onclick = async () => {
@@ -977,10 +1072,17 @@
       showToast(res.ok, res.ok ? "Restored stock defaults" : "Reset completed with warnings", res.logs);
     };
 
+    const triggerFixLaunch = async (btn) => {
+      const res = await postAction("/api/fix-launch", {}, btn);
+      showToast(res.ok, res.ok ? "Meta Horizon Link launch fix applied" : "Launch fix failed", res.logs);
+    };
+    $("btn-fix-launch").onclick = () => triggerFixLaunch($("btn-fix-launch"));
+    $("btn-fix-launch-tools").onclick = () => triggerFixLaunch($("btn-fix-launch-tools"));
+
     $("btn-diagnose").onclick = runDiagnose;
 
     $("btn-patch-ui").onclick = async () => {
-      const uiRates = $("inp-ui-rates").value.split(",").map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n));
+      const uiRates = $("inp-ui-rates").value.split(",").map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n) && n >= 60 && n <= 120);
       const res = await postAction("/api/patch-ui", { ui_rates: uiRates }, $("btn-patch-ui"));
       showToast(res.ok, res.ok ? "UI V2 patched" : "UI patch failed", res.logs);
     };
@@ -990,16 +1092,24 @@
       showToast(res.ok, res.ok ? "Restored app.asar backup" : "Restore failed", res.logs);
     };
 
-    $("btn-push-q1").onclick = async () => {
-      const res = await postAction("/api/push-q1-module", {}, $("btn-push-q1"));
-      showToast(res.ok, res.ok ? "Module pushed" : "ADB push failed", res.logs);
+    const triggerInstallQ1 = async (btn) => {
+      const res = await postAction("/api/install-q1-module", {}, btn);
+      showToast(res.ok, res.ok ? "Timing module deployment" : "Timing module failed", res.logs);
     };
+    $("btn-push-q1").onclick = () => triggerInstallQ1($("btn-push-q1"));
+    $("btn-install-q1-banner").onclick = () => triggerInstallQ1($("btn-install-q1-banner"));
 
     $("btn-open-q1").onclick = () => postAction("/api/open-q1-folder", {}, $("btn-open-q1"));
 
-    setInterval(() => fetch("/api/heartbeat", { method: "POST" }).catch(() => {}), 2500);
+    setInterval(() => apiFetch("/api/heartbeat", { method: "POST" }).catch(() => {}), 2500);
     window.addEventListener("beforeunload", () => {
-      navigator.sendBeacon && navigator.sendBeacon("/api/shutdown", "");
+      try {
+        fetch("/api/shutdown", {
+          method: "POST",
+          headers: { "X-Api-Token": API_TOKEN },
+          keepalive: true,
+        }).catch(() => {});
+      } catch (e) {}
     });
 
     selectFamily("quest1", true);
