@@ -63,9 +63,8 @@ jobs:
           }
 
           # Verify zero external runtime DLL dependencies
-          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "dumpbin.exe" -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match "Hostx64\\x64" } |
-            Select-Object -First 1 -ExpandProperty FullName
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
           if (-not $dumpbin) {
             throw "dumpbin.exe not found on runner"
           }
@@ -86,6 +85,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "--help exited with $LASTEXITCODE" }
           & $exe --no-restart | Out-Null
           if ($LASTEXITCODE -ne 2) { throw "Expected --no-restart exit code 2, got $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
 
           # Stage single downloadable exe + checksum
           New-Item -ItemType Directory -Path "dist" -Force | Out-Null
@@ -127,7 +127,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "git push tag latest failed" }
 
           gh release view latest *> $null
-          if ($LASTEXITCODE -eq 0) {
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $global:LASTEXITCODE = 0
+          if ($releaseExists) {
             gh release upload latest dist/UnLinked.exe dist/UnLinked.exe.sha256 --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
             gh release edit latest --title "UnLinked (Latest Build)" --notes $body --latest
