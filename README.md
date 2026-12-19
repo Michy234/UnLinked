@@ -6,6 +6,13 @@
 
 UnLinked is a one-click Windows patcher for Meta Horizon Link on Meta Quest 1 (`monterey`) and Meta Quest Pro (`seacliff`). Click **Install Patch** once, then pick your refresh rate directly inside Meta Horizon Link under Devices -> Graphics Preferences. When installed, the same button switches to **Uninstall Patch** to restore everything back to stock.
 
+## Download
+
+- Direct download: [UnLinked.exe (latest build)](https://github.com/Michy234/UnLinked/releases/latest/download/UnLinked.exe)
+- Release page and SHA-256 checksum: [Latest Release](https://github.com/Michy234/UnLinked/releases/latest)
+
+GitHub Actions automatically tests and rebuilds the standalone `UnLinked.exe` on every push to `main`.
+
 ## Supported headsets
 
 | Headset | Requirements | Notes |

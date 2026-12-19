@@ -1,0 +1,154 @@
+name: Build Windows Executable
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-C target-feature=+crt-static"
+
+jobs:
+  build-windows:
+    name: Build standalone UnLinked.exe
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --locked --target x86_64-pc-windows-msvc
+
+      - name: Build release executable
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Verify standalone binary and stage release files
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD "target/x86_64-pc-windows-msvc/release/UnLinked.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Release binary not found at $exe"
+          }
+          $info = Get-Item $exe
+          Write-Host "Built UnLinked.exe ($($info.Length) bytes)"
+
+          # Verify embedded PE icon using Windows PowerShell 5.1 (System.Drawing is built in)
+          $env:UNLINKED_EXE = $exe
+          powershell.exe -NoProfile -Command 'Add-Type -AssemblyName System.Drawing; $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($env:UNLINKED_EXE); if ($null -eq $ico -or $ico.Width -lt 16) { throw "Missing embedded PE icon" }; Write-Host ("Embedded PE icon: " + $ico.Width + "x" + $ico.Height)'
+          if ($LASTEXITCODE -ne 0) {
+            throw "Embedded PE icon check failed"
+          }
+
+          # Verify zero external runtime DLL dependencies
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "dumpbin.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "Hostx64\\x64" } |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $dumpbin) {
+            throw "dumpbin.exe not found on runner"
+          }
+          $deps = & $dumpbin /NOLOGO /DEPENDENTS $exe
+          if ($LASTEXITCODE -ne 0) {
+            throw "dumpbin.exe failed with exit code $LASTEXITCODE"
+          }
+          Write-Host ($deps -join "`n")
+          $forbidden = $deps | Where-Object { $_ -match "(?i)\b(vcruntime|msvcp|libwinpthread|libgcc|libstdc\+\+)" }
+          if ($forbidden) {
+            throw "Forbidden runtime DLL dependency detected: $($forbidden -join ', ')"
+          }
+
+          # CLI smoke tests
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "--version exited with $LASTEXITCODE" }
+          & $exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "--help exited with $LASTEXITCODE" }
+          & $exe --no-restart | Out-Null
+          if ($LASTEXITCODE -ne 2) { throw "Expected --no-restart exit code 2, got $LASTEXITCODE" }
+
+          # Stage single downloadable exe + checksum
+          New-Item -ItemType Directory -Path "dist" -Force | Out-Null
+          Copy-Item $exe "dist/UnLinked.exe" -Force
+          $hash = (Get-FileHash "dist/UnLinked.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  UnLinked.exe" | Set-Content -Path "dist/UnLinked.exe.sha256" -Encoding ascii
+          Write-Host "SHA256: $hash"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UnLinked-Windows-x64
+          path: |
+            dist/UnLinked.exe
+            dist/UnLinked.exe.sha256
+          if-no-files-found: error
+
+      - name: Update rolling latest GitHub Release
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          $hash = (Get-Content "dist/UnLinked.exe.sha256" -Raw).Trim()
+          $body = @(
+            "Automated standalone Windows x64 build from ``main`` ($shortSha).",
+            "",
+            "Download **UnLinked.exe** below and run it directly (no runtime dependencies required).",
+            "",
+            "SHA-256: ``$hash``"
+          ) -join "`n"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "${{ github.sha }}"
+          if ($LASTEXITCODE -ne 0) { throw "git tag failed" }
+          git push -f origin refs/tags/latest
+          if ($LASTEXITCODE -ne 0) { throw "git push tag latest failed" }
+
+          gh release view latest *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload latest dist/UnLinked.exe dist/UnLinked.exe.sha256 --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+            gh release edit latest --title "UnLinked (Latest Build)" --notes $body --latest
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
+          } else {
+            gh release create latest dist/UnLinked.exe dist/UnLinked.exe.sha256 --title "UnLinked (Latest Build)" --notes $body --latest
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          }
+
+      - name: Publish versioned GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $hash = (Get-Content "dist/UnLinked.exe.sha256" -Raw).Trim()
+          $body = @(
+            "Standalone Windows x64 release binary for **${{ github.ref_name }}**.",
+            "",
+            "SHA-256: ``$hash``"
+          ) -join "`n"
+
+          gh release create "${{ github.ref_name }}" dist/UnLinked.exe dist/UnLinked.exe.sha256 --title "UnLinked ${{ github.ref_name }}" --notes $body --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
