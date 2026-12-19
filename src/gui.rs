@@ -529,6 +529,12 @@ impl UnLinkedApp {
 
     fn render_headset_strip(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let border_col = match self.status.as_ref().map(|s| &s.adb) {
+            Some(adb) if !adb.connected => {
+                match adb.error.as_deref() {
+                    None | Some("No headset connected over ADB.") => BORDER,
+                    Some(_) => WARN_AMBER,
+                }
+            }
             Some(adb) if adb.connected && !adb.supported => ERR_RED,
             Some(adb)
                 if adb.connected
@@ -571,24 +577,23 @@ impl UnLinkedApp {
             let adb = &st.adb;
 
             if !adb.connected {
-                let is_unauth = adb
-                    .error
-                    .as_deref()
-                    .is_some_and(|e| e.to_ascii_lowercase().contains("not authorized"));
-                let (dot, title, body) = if is_unauth {
-                    (
-                        WARN_AMBER,
-                        "Headset awaiting USB authorization",
-                        adb.error
-                            .as_deref()
-                            .unwrap_or("Accept the USB debugging prompt inside the headset."),
-                    )
-                } else {
-                    (
+                let err_msg = adb.error.as_deref();
+                let (dot, title, body) = match err_msg {
+                    None | Some("No headset connected over ADB.") => (
                         TEXT_DIM,
                         "No headset over ADB",
                         "Optional: connect Quest 1 or Quest Pro via USB to check its boot image or install the timing module.",
-                    )
+                    ),
+                    Some(msg) if msg.to_ascii_lowercase().contains("not authorized") => (
+                        WARN_AMBER,
+                        "Headset awaiting USB authorization",
+                        msg,
+                    ),
+                    Some(msg) => (
+                        WARN_AMBER,
+                        "ADB connection issue",
+                        msg,
+                    ),
                 };
                 if headset_header_row(ui, dot, title, TEXT_PRIMARY, refresh_label, can_refresh) {
                     do_refresh = true;
@@ -662,16 +667,15 @@ impl UnLinkedApp {
                         });
                     }
                     Some(true) => {
-                        let max_hz = adb.panel_max_fps.unwrap_or(104);
                         let mod_txt = match adb.timing_module_installed {
                             Some(true) => "Timing module installed.",
                             Some(false) => "Timing module will be installed automatically.",
-                            None => "Timing module status unknown (root needed).",
+                            None => "Timing module status unknown (grant shell root in Magisk to verify).",
                         };
                         if headset_header_row(
                             ui,
                             OK_GREEN,
-                            &format!("Meta Quest 1 - Retimed boot ({max_hz} Hz)"),
+                            "Meta Quest 1 - Retimed boot (90 / 104 Hz ready)",
                             TEXT_PRIMARY,
                             refresh_label,
                             can_refresh,
@@ -732,7 +736,7 @@ impl UnLinkedApp {
                     let mod_txt = match adb.timing_module_installed {
                         Some(true) => "Timing module installed.",
                         Some(false) => "Timing module will be generated and installed automatically.",
-                        None => "Timing module status unknown (root needed).",
+                        None => "Timing module status unknown (grant shell root in Magisk to verify).",
                     };
                     if headset_header_row(
                         ui,
@@ -1027,10 +1031,10 @@ fn hero_action_button(
             Pos2::new(start_x + spinner_size * 0.5, rect.center().y),
             Vec2::splat(spinner_size),
         );
-        ui.put(
-            spinner_rect,
-            egui::Spinner::new().size(spinner_size).color(text_col),
-        );
+        egui::Spinner::new()
+            .size(spinner_size)
+            .color(text_col)
+            .paint_at(ui, spinner_rect);
         start_x + spinner_size + spinner_gap
     } else {
         start_x

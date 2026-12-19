@@ -219,7 +219,7 @@ fn parse_max_fps_from_panel_and_display(panel: &str, display: &str, drm: &str) -
 
     let drm_fps = parse_max_fps_from_drm_modes(drm);
 
-    // Fallback: inspect `PhysicalDisplayInfo{..., 120.00001 fps}` from dumpsys display
+    // Fallback: inspect `PhysicalDisplayInfo{..., 120.00001 fps}` and `DisplayModeRecord{..., fps=120.00001}`
     let mut disp_fps: Option<u32> = None;
     for chunk in display.split(';') {
         if let Some(pos) = chunk.find(" fps") {
@@ -233,6 +233,21 @@ fn parse_max_fps_from_panel_and_display(panel: &str, display: &str, drm: &str) -
                 }
             }
         }
+        let mut rest = chunk;
+        while let Some(pos) = rest.find("fps=") {
+            let after = &rest[pos + 4..];
+            let num_str: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            if let Ok(f) = num_str.parse::<f64>() {
+                let rounded = f.round() as u32;
+                if (45..=240).contains(&rounded) {
+                    disp_fps = Some(disp_fps.map_or(rounded, |prev| prev.max(rounded)));
+                }
+            }
+            rest = after;
+        }
     }
 
     match (drm_fps, disp_fps) {
@@ -241,6 +256,58 @@ fn parse_max_fps_from_panel_and_display(panel: &str, display: &str, drm: &str) -
         (None, Some(b)) => Some(b),
         (None, None) => None,
     }
+}
+
+fn parse_adb_devices_output(output: &str) -> Result<String, (Option<String>, String)> {
+    let mut devices: Vec<(String, String)> = Vec::new();
+    let mut unauthorized: Option<String> = None;
+    let mut offline: Option<String> = None;
+
+    for line in output.lines().skip(1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(serial) = parts.next() else { continue };
+        let Some(state) = parts.next() else { continue };
+        match state {
+            "device" => devices.push((serial.to_string(), trimmed.to_string())),
+            "unauthorized" if unauthorized.is_none() => unauthorized = Some(serial.to_string()),
+            "offline" if offline.is_none() => offline = Some(serial.to_string()),
+            _ => {}
+        }
+    }
+
+    if !devices.is_empty() {
+        let preferred = devices.iter().find(|(_, line)| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("device:monterey")
+                || lower.contains("device:seacliff")
+                || lower.contains("product:vr_monterey")
+                || lower.contains("product:seacliff")
+        });
+        let serial = preferred
+            .map(|(s, _)| s.clone())
+            .unwrap_or_else(|| devices.remove(0).0);
+        return Ok(serial);
+    }
+
+    if let Some(serial) = unauthorized {
+        return Err((
+            Some(serial),
+            "Device not authorized: accept the USB debugging prompt inside the headset.".to_string(),
+        ));
+    }
+
+    if let Some(serial) = offline {
+        return Err((
+            Some(serial),
+            "Headset is offline over ADB: unplug and reconnect the USB cable.".to_string(),
+        ));
+    }
+
+    Err((None, "No headset connected over ADB.".to_string()))
 }
 
 pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
@@ -273,38 +340,20 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
         };
     }
 
-    let mut devices = Vec::new();
-    for line in devices_out.lines().skip(1) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let Some(serial) = parts.next() else { continue };
-        let Some(state) = parts.next() else { continue };
-        if state == "device" {
-            devices.push(serial.to_string());
-        } else if state == "unauthorized" {
+    let serial = match parse_adb_devices_output(&devices_out) {
+        Ok(s) => s,
+        Err((opt_serial, msg)) => {
             return AdbStatus {
                 adb_found: true,
                 adb_path: Some(adb_str),
-                serial: Some(serial.to_string()),
-                error: Some("Device not authorized: accept the USB debugging prompt inside the headset.".to_string()),
+                serial: opt_serial,
+                error: Some(msg),
                 ..Default::default()
             };
         }
-    }
+    };
 
-    if devices.is_empty() {
-        return AdbStatus {
-            adb_found: true,
-            adb_path: Some(adb_str),
-            error: Some("No headset connected over ADB.".to_string()),
-            ..Default::default()
-        };
-    }
-
-    let serial = devices.remove(0);
+    // Phase 1: fast non-root probe so an ungranted/hanging Magisk su prompt can never hide the headset.
     let shell_cmd = concat!(
         "DEV=$(getprop ro.product.device); ",
         "echo DEV=$DEV; ",
@@ -317,21 +366,15 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
         "echo SU=$(which su 2>/dev/null); ",
         "echo PANEL=$(cat /sys/class/graphics/fb0/msm_fb_panel_info 2>/dev/null | tr '\\n' ' '); ",
         "echo DRM=$(cat /sys/class/drm/card0-DSI-1/modes 2>/dev/null | tr '\\n' ' '); ",
-        "echo DISPLAY=$(dumpsys display 2>/dev/null | grep -m 3 -E 'PhysicalDisplayInfo|fps=' | tr '\\n' ';'); ",
-        "if [ \"$DEV\" = \"monterey\" ] && which su >/dev/null 2>&1; then ",
-        "su -c 'if [ -f /data/adb/modules/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ] || [ \"$(stat -c %s /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null)\" = \"712\" ]; then echo MOD=YES; else echo MOD=NO; fi'; ",
-        "fi; ",
+        "echo DISPLAY=$(dumpsys display 2>/dev/null | grep -E 'PhysicalDisplayInfo|DisplayModeRecord' | head -n 6 | tr '\\n' ';'); ",
         "if [ \"$DEV\" = \"seacliff\" ]; then ",
         "if [ -e /dev/qp165_patched ] || grep -q '^qp_refresh165 ' /proc/modules 2>/dev/null; then echo QPOC=qp_refresh165; ",
         "elif [ -e /dev/qp120_patched ] || grep -q '^qp_refresh120 ' /proc/modules 2>/dev/null; then echo QPOC=qp_refresh120; ",
         "else echo QPOC=none; fi; ",
-        "if which su >/dev/null 2>&1; then ",
-        "su -c 'if [ -f /data/adb/modules/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ]; then echo QPRO_MOD=YES; else echo QPRO_MOD=NO; fi'; ",
-        "fi; ",
         "fi"
     );
 
-    let (prop_rc, props_out) = match run_adb(&adb, &["shell", shell_cmd], Some(&serial), 12) {
+    let (prop_rc, props_out) = match run_adb(&adb, &["shell", shell_cmd], Some(&serial), 8) {
         Ok(v) => v,
         Err(e) => {
             return AdbStatus {
@@ -392,7 +435,43 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
         }
     }
 
-    let root_available = !su_path.is_empty();
+    // Phase 2: separate bounded root check so Magisk prompts or denied su never break detection.
+    let mut root_available = false;
+    if !su_path.is_empty() && (dev_code == "monterey" || dev_code == "seacliff") {
+        let su_cmd = if dev_code == "monterey" {
+            concat!(
+                "if command -v timeout >/dev/null 2>&1; then ",
+                "timeout 2 su -c 'echo SU_OK=1; if [ -f /data/adb/modules/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ] || [ \"$(stat -c %s /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null)\" = \"712\" ]; then echo MOD=YES; else echo MOD=NO; fi' 2>/dev/null; ",
+                "else ",
+                "su -c 'echo SU_OK=1; if [ -f /data/adb/modules/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ] || [ \"$(stat -c %s /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null)\" = \"712\" ]; then echo MOD=YES; else echo MOD=NO; fi' 2>/dev/null; ",
+                "fi"
+            )
+        } else {
+            concat!(
+                "if command -v timeout >/dev/null 2>&1; then ",
+                "timeout 2 su -c 'echo SU_OK=1; if [ -f /data/adb/modules/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ]; then echo QPRO_MOD=YES; else echo QPRO_MOD=NO; fi' 2>/dev/null; ",
+                "else ",
+                "su -c 'echo SU_OK=1; if [ -f /data/adb/modules/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ]; then echo QPRO_MOD=YES; else echo QPRO_MOD=NO; fi' 2>/dev/null; ",
+                "fi"
+            )
+        };
+
+        if let Ok((0, su_out)) = run_adb(&adb, &["shell", su_cmd], Some(&serial), 3) {
+            if su_out.lines().any(|l| l.trim() == "SU_OK=1") {
+                root_available = true;
+                for line in su_out.lines() {
+                    if let Some((k, v)) = line.split_once('=') {
+                        let val = v.trim().to_string();
+                        match k.trim() {
+                            "MOD" => mod_status = val,
+                            "QPRO_MOD" => qpro_mod = val,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
     let mut panel_max_fps = parse_max_fps_from_panel_and_display(&panel_info, &display_info, &drm_info);
     let oc_module = if dev_code == "seacliff" && (qpoc == "qp_refresh120" || qpoc == "qp_refresh165") {
         Some(qpoc)
@@ -729,6 +808,33 @@ mod tests {
             parse_max_fps_from_panel_and_display("", "PhysicalDisplayInfo{1440 x 1600, 120.00001 fps, density 2.0}", ""),
             Some(120)
         );
+        assert_eq!(
+            parse_max_fps_from_panel_and_display("", "DisplayModeRecord{mMode={id=1, width=2880, height=1600, fps=120.00001}}", ""),
+            Some(120)
+        );
+    }
+
+    #[test]
+    fn selects_quest_over_other_adb_devices_and_reports_offline() {
+        let multi = "List of devices attached\n\
+            PHONE123 device product:pixel model:Pixel device:sailfish transport_id:1\n\
+            1PASH9BGQ59212 device product:vr_monterey model:Quest device:monterey transport_id:2\n";
+        assert_eq!(parse_adb_devices_output(multi).unwrap(), "1PASH9BGQ59212");
+
+        let unauth = "List of devices attached\n1PASH9BGQ59212 unauthorized transport_id:2\n";
+        let err = parse_adb_devices_output(unauth).unwrap_err();
+        assert_eq!(err.0.as_deref(), Some("1PASH9BGQ59212"));
+        assert!(err.1.to_ascii_lowercase().contains("not authorized"));
+
+        let offline = "List of devices attached\n1PASH9BGQ59212 offline transport_id:2\n";
+        let err = parse_adb_devices_output(offline).unwrap_err();
+        assert_eq!(err.0.as_deref(), Some("1PASH9BGQ59212"));
+        assert!(err.1.to_ascii_lowercase().contains("offline"));
+
+        let empty = "List of devices attached\n\n";
+        let err = parse_adb_devices_output(empty).unwrap_err();
+        assert_eq!(err.0, None);
+        assert_eq!(err.1, "No headset connected over ADB.");
     }
 
     #[test]
