@@ -103,6 +103,24 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
     return payload;
   };
 
+  function syncHeadsetAdb(cfg, hz) {
+    try {
+      if (!cfg || typeof cfg.adbPath !== "string" || !cfg.adbPath || !fs.existsSync(cfg.adbPath)) return;
+      var cmd = "setprop debug.oculus.allRefreshRates 1; setprop debug.oculus.refreshRate " + hz +
+        "; settings put system peak_refresh_rate " + hz +
+        "; settings put system min_refresh_rate " + hz;
+      if (cfg.headsetFamily === "quest1") {
+        cmd = "setprop debug.oculus.allRefreshRates 1; setprop debug.oculus.refreshRate " + hz +
+          "; setprop debug.sf.refresh_rate " + hz +
+          "; settings put system peak_refresh_rate " + hz +
+          "; settings put system min_refresh_rate " + hz +
+          "; settings put global peak_refresh_rate " + hz +
+          "; settings put global min_refresh_rate " + hz;
+      }
+      cp.execFile(cfg.adbPath, ["shell", cmd], { windowsHide: true, timeout: 4000 }, function () {});
+    } catch (e) {}
+  }
+
   window._s = async function (fps, _headsetId) {
     try {
       var hz = Math.round(Number(fps));
@@ -130,6 +148,7 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
         }
       }
       writeConfig(cfg);
+      syncHeadsetAdb(cfg, hz);
     } catch (e) {}
   };
 })();
@@ -204,6 +223,10 @@ pub struct UiHookConfig {
     pub extra_rates: Vec<u32>,
     #[serde(rename = "activeHz")]
     pub active_hz: Option<u32>,
+    #[serde(rename = "headsetFamily", default)]
+    pub headset_family: Option<String>,
+    #[serde(rename = "adbPath", default)]
+    pub adb_path: Option<String>,
     #[serde(default)]
     pub hook_exists: bool,
     #[serde(default)]
@@ -247,6 +270,8 @@ pub fn read_ui_hook_config() -> UiHookConfig {
     let mut cfg = UiHookConfig {
         extra_rates: vec![90, 104],
         active_hz: None,
+        headset_family: None,
+        adb_path: None,
         hook_exists: hook_js.is_file(),
         hook_path: hook_js.to_string_lossy().to_string(),
         config_path: cfg_path.to_string_lossy().to_string(),
@@ -260,12 +285,25 @@ pub fn read_ui_hook_config() -> UiHookConfig {
                     .collect();
             }
             cfg.active_hz = val.get("activeHz").and_then(|v| v.as_u64()).map(|n| n as u32);
+            cfg.headset_family = val
+                .get("headsetFamily")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            cfg.adb_path = val
+                .get("adbPath")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
         }
     }
     cfg
 }
 
-pub fn write_ui_hook_files(extra_rates: &[u32], active_hz: Option<u32>) -> Result<(), String> {
+pub fn write_ui_hook_files(
+    extra_rates: &[u32],
+    active_hz: Option<u32>,
+    headset_family: Option<&str>,
+    adb_path: Option<&str>,
+) -> Result<(), String> {
     let (hook_js, cfg_path) = get_ui_hook_paths();
     let mut clean: Vec<u32> = extra_rates
         .iter()
@@ -285,6 +323,8 @@ pub fn write_ui_hook_files(extra_rates: &[u32], active_hz: Option<u32>) -> Resul
     let json_val = serde_json::json!({
         "extraRates": clean,
         "activeHz": active_hz,
+        "headsetFamily": headset_family,
+        "adbPath": adb_path,
     });
     let serialized = serde_json::to_string_pretty(&json_val)
         .map_err(|e| format!("Failed to serialize UI hook config: {e}"))?;
@@ -305,6 +345,8 @@ pub fn clear_ui_hook_active_hz() -> Result<bool, String> {
     let json_val = serde_json::json!({
         "extraRates": cfg.extra_rates,
         "activeHz": Value::Null,
+        "headsetFamily": cfg.headset_family,
+        "adbPath": cfg.adb_path,
     });
     let serialized = serde_json::to_string_pretty(&json_val)
         .map_err(|e| format!("Failed to serialize UI hook config: {e}"))?;

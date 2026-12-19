@@ -29,7 +29,7 @@ use windows_sys::Win32::System::Services::{
     SERVICE_STOP_PENDING,
 };
 use windows_sys::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 
 use crate::asar;
 use crate::config::{OCULUS_HKLM_KEY, OCULUS_INSTALL_KEY, REMOTE_HEADSET_KEY};
@@ -657,12 +657,19 @@ pub fn run_elevated_ops(ops: &ElevatedOps) -> Result<Vec<String>, String> {
     }
 }
 
-pub fn open_folder_in_explorer(path: &std::path::Path) -> Result<(), String> {
-    Command::new("explorer.exe")
-        .arg(path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Failed to launch Explorer: {e}"))
+pub fn open_url_in_browser(url: &str) {
+    let w_verb = to_wide_null("open");
+    let w_url = to_wide_null(url);
+    unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            w_verb.as_ptr(),
+            w_url.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
+    }
 }
 
 

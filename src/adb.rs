@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::capnp::{build_magisk_module_zip, extend_xrs_hmdconfig};
 use crate::config::{supported_headset_info, unsupported_headset_name, Q1_MODULE_ZIP};
-use crate::win32::{get_oculus_local_dir, open_folder_in_explorer, random_hex_token, CREATE_NO_WINDOW};
+use crate::win32::{random_hex_token, CREATE_NO_WINDOW};
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct AdbStatus {
@@ -498,7 +498,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
     }
 }
 
-pub fn apply_adb_refresh_rate(hz: u32, adb_override: Option<&str>) -> Result<String, String> {
+pub fn enable_all_refresh_rates_adb(adb_override: Option<&str>) -> Result<String, String> {
     let info = detect_adb_headset(adb_override);
     if !info.connected {
         return Err(format!(
@@ -514,30 +514,43 @@ pub fn apply_adb_refresh_rate(hz: u32, adb_override: Option<&str>) -> Result<Str
 
     let adb = PathBuf::from(info.adb_path.as_deref().unwrap_or("adb.exe"));
     let serial = info.serial.as_deref().unwrap_or("");
-    let dev_code = info.device_code.as_deref().unwrap_or("");
     let dev_name = info.device_name.as_deref().unwrap_or("Quest");
-
-    let (cmd_str, mode_desc) = if dev_code == "monterey" {
-        (
-            format!(
-                "setprop debug.oculus.allRefreshRates 1; setprop debug.oculus.refreshRate {hz}; setprop debug.sf.refresh_rate {hz}; settings put system peak_refresh_rate {hz}; settings put system min_refresh_rate {hz}; settings put global peak_refresh_rate {hz}; settings put global min_refresh_rate {hz}"
-            ),
-            format!("Quest 1 props + system/global -> {hz} Hz"),
-        )
-    } else {
-        (
-            format!(
-                "setprop debug.oculus.allRefreshRates 1; setprop debug.oculus.refreshRate {hz}; settings put system peak_refresh_rate {hz}; settings put system min_refresh_rate {hz}"
-            ),
-            format!("Quest Pro -> {hz} Hz"),
-        )
-    };
-
-    let (rc, out) = run_adb(&adb, &["shell", &cmd_str], Some(serial), 15)?;
+    let (rc, out) = run_adb(
+        &adb,
+        &["shell", "setprop debug.oculus.allRefreshRates 1"],
+        Some(serial),
+        10,
+    )?;
     if rc != 0 {
-        return Err(format!("ADB failed on {serial}: {out}"));
+        return Err(format!("Failed to set debug.oculus.allRefreshRates on {serial}: {out}"));
     }
-    Ok(format!("ADB applied on {dev_name} [{serial}]: {mode_desc}"))
+    Ok(format!("Enabled debug.oculus.allRefreshRates=1 on {dev_name} [{serial}]."))
+}
+
+pub fn remove_headset_timing_module_if_connected(adb_override: Option<&str>) -> Option<String> {
+    let info = detect_adb_headset(adb_override);
+    if !info.connected || !info.supported || !info.root_available {
+        return None;
+    }
+    let adb = PathBuf::from(info.adb_path.as_deref()?);
+    let serial = info.serial.as_deref()?;
+    let (mod_id, mod_path) = match info.device_code.as_deref() {
+        Some("monterey") => ("q1_link_104hz", "/data/adb/modules/q1_link_104hz"),
+        Some("seacliff") => ("qpro_link_oc", "/data/adb/modules/qpro_link_oc"),
+        _ => return None,
+    };
+    let check_cmd = format!(
+        "su -c 'if [ -d {mod_path} ]; then rm -rf {mod_path} && echo REMOVED; fi'"
+    );
+    if let Ok((0, out)) = run_adb(&adb, &["shell", &check_cmd], Some(serial), 12) {
+        if out.contains("REMOVED") {
+            return Some(format!(
+                "Removed Magisk timing module ({mod_id}) from {} [{serial}]. Reboot the headset to apply.",
+                info.device_name.as_deref().unwrap_or("headset")
+            ));
+        }
+    }
+    None
 }
 
 pub fn deploy_q1_timing_module(adb_override: Option<&str>) -> Result<String, String> {
@@ -696,27 +709,6 @@ pub fn deploy_qpro_timing_module(adb_override: Option<&str>) -> Result<String, S
     Ok(format!(
         "Generated and copied module to {dest} on Meta Quest Pro [{serial}]. Install it in the Magisk app and reboot."
     ))
-}
-
-pub fn extract_q1_module_and_open_folder() -> Result<PathBuf, String> {
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let nearby = dir.join("quest1_module");
-            if nearby.is_dir() {
-                open_folder_in_explorer(&nearby)?;
-                return Ok(nearby);
-            }
-        }
-    }
-
-    let out_dir = get_oculus_local_dir().join("UnLinked").join("quest1_module");
-    fs::create_dir_all(&out_dir)
-        .map_err(|e| format!("Failed to create {}: {e}", out_dir.display()))?;
-    let zip_path = out_dir.join("q1_link_104hz.zip");
-    fs::write(&zip_path, Q1_MODULE_ZIP)
-        .map_err(|e| format!("Failed to extract q1_link_104hz.zip: {e}"))?;
-    open_folder_in_explorer(&out_dir)?;
-    Ok(out_dir)
 }
 
 #[cfg(test)]
