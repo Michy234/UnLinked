@@ -1,6 +1,6 @@
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Layout, RichText, Sense, Stroke, TextureHandle,
-    Vec2,
+    self, Align, Color32, CornerRadius, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense,
+    Stroke, StrokeKind, TextStyle, TextWrapMode, TextureHandle, Vec2, WidgetText,
 };
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -16,19 +16,67 @@ use crate::win32::open_url_in_browser;
 
 const BG_DARK: Color32 = Color32::from_rgb(0x11, 0x12, 0x14);
 const PANEL_BG: Color32 = Color32::from_rgb(0x18, 0x19, 0x1c);
-const CTRL_BG: Color32 = Color32::from_rgb(0x22, 0x24, 0x28);
-const CTRL_HOVER: Color32 = Color32::from_rgb(0x2a, 0x2d, 0x33);
-const BORDER: Color32 = Color32::from_rgb(0x2b, 0x2d, 0x33);
-const BORDER_STRONG: Color32 = Color32::from_rgb(0x3a, 0x3d, 0x45);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xe5, 0xe7, 0xeb);
+const FOOTER_BG: Color32 = Color32::from_rgb(0x14, 0x15, 0x18);
+const CONSOLE_BG: Color32 = Color32::from_rgb(0x0d, 0x0e, 0x10);
+const CTRL_BG: Color32 = Color32::from_rgb(0x1f, 0x21, 0x27);
+const CTRL_HOVER: Color32 = Color32::from_rgb(0x26, 0x29, 0x30);
+const BORDER: Color32 = Color32::from_rgb(0x26, 0x28, 0x2e);
+const BORDER_STRONG: Color32 = Color32::from_rgb(0x36, 0x39, 0x42);
+const PILL_BG: Color32 = Color32::from_rgb(0x1e, 0x20, 0x26);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xec, 0xee, 0xf2);
 const TEXT_MUTED: Color32 = Color32::from_rgb(0x9c, 0xa3, 0xaf);
-const ACCENT: Color32 = Color32::from_rgb(0x2f, 0x6f, 0xeb);
+const TEXT_DIM: Color32 = Color32::from_rgb(0x6b, 0x72, 0x80);
 const OK_GREEN: Color32 = Color32::from_rgb(0x2e, 0xa0, 0x43);
+const OK_TEXT: Color32 = Color32::from_rgb(0x56, 0xd3, 0x64);
 const WARN_AMBER: Color32 = Color32::from_rgb(0xd2, 0x99, 0x22);
 const WARN_TEXT: Color32 = Color32::from_rgb(0xe3, 0xb3, 0x41);
 const ERR_RED: Color32 = Color32::from_rgb(0xda, 0x36, 0x33);
 const ERR_TEXT: Color32 = Color32::from_rgb(0xf8, 0x71, 0x71);
-const CONSOLE_BG: Color32 = Color32::from_rgb(0x0d, 0x0e, 0x10);
+const LINK_REPAIR: Color32 = Color32::from_rgb(0xd4, 0xa2, 0x4c);
+const LINK_REPAIR_HOVER: Color32 = Color32::from_rgb(0xf0, 0xc4, 0x6c);
+
+const BASE_WIN_W: f32 = 460.0;
+const BASE_WIN_H: f32 = 340.0;
+const MIN_WIN_W: f32 = 420.0;
+const MIN_WIN_H: f32 = 300.0;
+const DIAG_EXTRA_H: f32 = 210.0;
+
+#[derive(Clone, Copy)]
+struct ActionPalette {
+    fill: Color32,
+    hover_fill: Color32,
+    active_fill: Color32,
+    border: Color32,
+    hover_border: Color32,
+    text: Color32,
+    disabled_fill: Color32,
+    disabled_border: Color32,
+    disabled_text: Color32,
+}
+
+const INSTALL_PALETTE: ActionPalette = ActionPalette {
+    fill: Color32::from_rgb(0x2f, 0x6f, 0xeb),
+    hover_fill: Color32::from_rgb(0x3b, 0x7b, 0xf6),
+    active_fill: Color32::from_rgb(0x25, 0x5c, 0xc7),
+    border: Color32::from_rgb(0x47, 0x84, 0xf5),
+    hover_border: Color32::from_rgb(0x5c, 0x94, 0xf7),
+    text: Color32::WHITE,
+    disabled_fill: Color32::from_rgb(0x1c, 0x21, 0x2b),
+    disabled_border: Color32::from_rgb(0x2a, 0x30, 0x3e),
+    disabled_text: TEXT_DIM,
+};
+
+const UNINSTALL_PALETTE: ActionPalette = ActionPalette {
+    fill: Color32::from_rgb(0x29, 0x17, 0x19),
+    hover_fill: Color32::from_rgb(0x37, 0x1d, 0x20),
+    active_fill: Color32::from_rgb(0x43, 0x22, 0x26),
+    border: Color32::from_rgb(0x7d, 0x30, 0x35),
+    hover_border: Color32::from_rgb(0xa6, 0x3d, 0x44),
+    text: Color32::from_rgb(0xf8, 0x71, 0x71),
+    disabled_fill: Color32::from_rgb(0x1d, 0x19, 0x1a),
+    disabled_border: Color32::from_rgb(0x33, 0x25, 0x27),
+    disabled_text: TEXT_DIM,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallGate {
@@ -40,13 +88,13 @@ pub fn evaluate_install_gate(adb: Option<&AdbStatus>) -> InstallGate {
     let Some(adb) = adb else {
         return InstallGate {
             allowed: false,
-            reason: "Checking ADB headset status...".to_string(),
+            reason: "Checking status...".to_string(),
         };
     };
     if !adb.connected {
         return InstallGate {
-            allowed: false,
-            reason: "Connect a Meta Quest 1 or Meta Quest Pro over ADB first.".to_string(),
+            allowed: true,
+            reason: String::new(),
         };
     }
     if !adb.supported {
@@ -135,6 +183,15 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     Ok((rgba, info.width, info.height))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BusyKind {
+    Idle,
+    InitialCheck,
+    Refreshing,
+    Action { label: String, is_uninstall: bool },
+    Diagnosing,
+}
+
 enum BgEvent {
     StatusReady(FullStatus),
     ActionFinished {
@@ -157,11 +214,12 @@ pub struct UnLinkedApp {
     adb_path: Option<String>,
     tx: Sender<BgEvent>,
     rx: Receiver<BgEvent>,
-    busy: bool,
+    busy: BusyKind,
     status: Option<FullStatus>,
     diag: Option<DiagnoseReport>,
     icon_tex: Option<TextureHandle>,
     result: Option<ResultBanner>,
+    show_diagnostics: bool,
     tech_log: String,
 }
 
@@ -181,15 +239,20 @@ impl UnLinkedApp {
             adb_path,
             tx,
             rx,
-            busy: false,
+            busy: BusyKind::Idle,
             status: None,
             diag: None,
             icon_tex,
             result: None,
+            show_diagnostics: false,
             tech_log: "Ready.".to_string(),
         };
         app.spawn_refresh_status(&cc.egui_ctx);
         app
+    }
+
+    fn is_busy(&self) -> bool {
+        self.busy != BusyKind::Idle
     }
 
     fn append_log(&mut self, lines: &[String]) {
@@ -205,7 +268,11 @@ impl UnLinkedApp {
     }
 
     fn spawn_refresh_status(&mut self, ctx: &egui::Context) {
-        self.busy = true;
+        self.busy = if self.status.is_none() {
+            BusyKind::InitialCheck
+        } else {
+            BusyKind::Refreshing
+        };
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let asar_path = self.asar_path.clone();
@@ -218,7 +285,7 @@ impl UnLinkedApp {
     }
 
     fn spawn_diagnose(&mut self, ctx: &egui::Context) {
-        self.busy = true;
+        self.busy = BusyKind::Diagnosing;
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         thread::spawn(move || {
@@ -228,11 +295,20 @@ impl UnLinkedApp {
         });
     }
 
-    fn spawn_action<F>(&mut self, ctx: &egui::Context, title: &str, f: F)
-    where
+    fn spawn_action<F>(
+        &mut self,
+        ctx: &egui::Context,
+        title: &str,
+        busy_label: &str,
+        is_uninstall: bool,
+        f: F,
+    ) where
         F: FnOnce(&Path, Option<&str>) -> (bool, Vec<String>) + Send + 'static,
     {
-        self.busy = true;
+        self.busy = BusyKind::Action {
+            label: busy_label.to_string(),
+            is_uninstall,
+        };
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let asar_path = self.asar_path.clone();
@@ -253,7 +329,7 @@ impl UnLinkedApp {
 
     fn poll_events(&mut self) {
         while let Ok(ev) = self.rx.try_recv() {
-            self.busy = false;
+            self.busy = BusyKind::Idle;
             match ev {
                 BgEvent::StatusReady(status) => {
                     self.status = Some(status);
@@ -275,373 +351,550 @@ impl UnLinkedApp {
         }
     }
 
-    fn render_header(&self, ui: &mut egui::Ui) {
+    fn render_hero_brand(&self, ui: &mut egui::Ui) {
+        let icon_w = if self.icon_tex.is_some() { 30.0 } else { 0.0 };
+        let icon_gap = if self.icon_tex.is_some() { 10.0 } else { 0.0 };
+        let title_galley = ui.painter().layout_no_wrap(
+            APP_TITLE.to_string(),
+            FontId::proportional(19.0),
+            TEXT_PRIMARY,
+        );
+        let ver_text = format!("v{APP_VERSION}");
+        let ver_galley = ui
+            .painter()
+            .layout_no_wrap(ver_text.clone(), FontId::monospace(10.5), TEXT_MUTED);
+        let pill_pad = Vec2::new(7.0, 3.0);
+        let pill_size = ver_galley.size() + pill_pad * 2.0;
+        let pill_gap = 8.0;
+        let total_w = icon_w + icon_gap + title_galley.size().x + pill_gap + pill_size.x;
+        let lead = ((ui.available_width() - total_w) * 0.5).max(0.0);
+
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(lead);
             if let Some(ref tex) = self.icon_tex {
-                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(22.0)));
+                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(30.0)));
+                ui.add_space(icon_gap);
             }
             ui.label(
                 RichText::new(APP_TITLE)
-                    .size(16.0)
+                    .size(19.0)
                     .strong()
                     .color(TEXT_PRIMARY),
             );
-            ui.label(
-                RichText::new(format!("v{APP_VERSION}"))
-                    .size(11.0)
-                    .monospace()
-                    .color(TEXT_MUTED),
+            ui.add_space(pill_gap);
+            let (pill_rect, _) = ui.allocate_exact_size(pill_size, Sense::hover());
+            ui.painter()
+                .rect(pill_rect, CornerRadius::same(4), PILL_BG, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+            ui.painter().galley(
+                Pos2::new(pill_rect.left() + pill_pad.x, pill_rect.center().y - ver_galley.size().y * 0.5),
+                ver_galley,
+                TEXT_MUTED,
             );
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (patch_color, patch_text) = match &self.status {
-                    None => (TEXT_MUTED, "Patch: ..."),
-                    Some(st) if st.patch_installed => (OK_GREEN, "Patch: Installed"),
-                    Some(_) => (WARN_AMBER, "Patch: Not installed"),
-                };
-                status_pill(ui, patch_color, patch_text);
-                ui.add_space(12.0);
-
-                let (svc_color, svc_text) = match &self.status {
-                    None => (TEXT_MUTED, "OVRService: ...".to_string()),
-                    Some(st) => (
-                        if st.ovr_service == "RUNNING" {
-                            OK_GREEN
-                        } else {
-                            ERR_RED
-                        },
-                        format!("OVRService: {}", st.ovr_service),
-                    ),
-                };
-                status_pill(ui, svc_color, &svc_text);
-            });
         });
 
         ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(10.0);
+
+        let (patch_dot, patch_text) = match &self.status {
+            None => (TEXT_DIM, "Checking..."),
+            Some(st) if st.patch_installed => (OK_GREEN, "Patch installed"),
+            Some(_) => (TEXT_DIM, "Patch not installed"),
+        };
+        let (svc_dot, svc_text) = match &self.status {
+            None => (TEXT_DIM, "OVRService ...".to_string()),
+            Some(st) if st.ovr_service == "RUNNING" => (OK_GREEN, "OVRService running".to_string()),
+            Some(st) => (ERR_RED, format!("OVRService {}", st.ovr_service.to_ascii_lowercase())),
+        };
+
+        let dot_w = 7.0;
+        let dot_gap = 6.0;
+        let sep_text = "  \u{00b7}  ";
+        let patch_galley = ui
+            .painter()
+            .layout_no_wrap(patch_text.to_string(), FontId::proportional(11.5), TEXT_MUTED);
+        let sep_galley = ui
+            .painter()
+            .layout_no_wrap(sep_text.to_string(), FontId::proportional(11.5), TEXT_DIM);
+        let svc_galley = ui
+            .painter()
+            .layout_no_wrap(svc_text.clone(), FontId::proportional(11.5), TEXT_MUTED);
+
+        let status_w = dot_w + dot_gap + patch_galley.size().x + sep_galley.size().x + dot_w + dot_gap + svc_galley.size().x;
+        let status_lead = ((ui.available_width() - status_w) * 0.5).max(0.0);
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(status_lead);
+            paint_status_dot(ui, patch_dot);
+            ui.add_space(dot_gap);
+            ui.label(RichText::new(patch_text).size(11.5).color(TEXT_MUTED));
+            ui.label(RichText::new(sep_text).size(11.5).color(TEXT_DIM));
+            paint_status_dot(ui, svc_dot);
+            ui.add_space(dot_gap);
+            ui.label(RichText::new(svc_text).size(11.5).color(TEXT_MUTED));
+        });
     }
 
-    fn render_headset_card(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        card_frame().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("HEADSET")
-                        .size(11.5)
-                        .strong()
-                        .color(TEXT_MUTED),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add_enabled(!self.busy, egui::Button::new("Refresh"))
-                        .clicked()
-                    {
-                        self.spawn_refresh_status(ctx);
-                    }
-                });
-            });
-            ui.add_space(6.0);
+    fn render_primary_action(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let patch_installed = self.status.as_ref().is_some_and(|s| s.patch_installed);
+        let gate = evaluate_install_gate(self.status.as_ref().map(|s| &s.adb));
 
+        let (label, palette, enabled, show_spinner, tooltip): (
+            String,
+            ActionPalette,
+            bool,
+            bool,
+            Option<&str>,
+        ) = match &self.busy {
+            BusyKind::InitialCheck => (
+                "Checking status...".to_string(),
+                INSTALL_PALETTE,
+                false,
+                true,
+                None,
+            ),
+            BusyKind::Action {
+                label,
+                is_uninstall,
+            } => (
+                label.clone(),
+                if *is_uninstall {
+                    UNINSTALL_PALETTE
+                } else {
+                    INSTALL_PALETTE
+                },
+                false,
+                true,
+                None,
+            ),
+            BusyKind::Idle | BusyKind::Refreshing | BusyKind::Diagnosing => {
+                let can_act = !self.is_busy();
+                if patch_installed {
+                    (
+                        "Uninstall Patch".to_string(),
+                        UNINSTALL_PALETTE,
+                        can_act,
+                        false,
+                        None,
+                    )
+                } else {
+                    let allowed = can_act && gate.allowed;
+                    let tip = if !gate.allowed && !gate.reason.is_empty() {
+                        Some(gate.reason.as_str())
+                    } else {
+                        None
+                    };
+                    ("Install Patch".to_string(), INSTALL_PALETTE, allowed, false, tip)
+                }
+            }
+        };
+
+        let resp = hero_action_button(ui, &label, enabled, show_spinner, palette);
+        let resp = if let Some(tip) = tooltip {
+            resp.on_disabled_hover_text(tip)
+        } else {
+            resp
+        };
+        if resp.clicked() {
+            if patch_installed {
+                self.spawn_action(
+                    ctx,
+                    "Uninstall Patch",
+                    "Uninstalling patch...",
+                    true,
+                    |asar, adb| remove_patch(asar, adb, true),
+                );
+            } else {
+                self.spawn_action(
+                    ctx,
+                    "Install Patch",
+                    "Installing patch...",
+                    false,
+                    |asar, adb| install_patch(asar, adb, false, true),
+                );
+            }
+        }
+
+        ui.add_space(8.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(
+                    "Select your refresh rate inside Meta Horizon Link\nDevices -> Graphics Preferences",
+                )
+                .size(11.5)
+                .color(TEXT_DIM),
+            );
+        });
+    }
+
+    fn render_headset_strip(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let border_col = match self.status.as_ref().map(|s| &s.adb) {
+            Some(adb) if adb.connected && !adb.supported => ERR_RED,
+            Some(adb)
+                if adb.connected
+                    && adb.device_code.as_deref() == Some("monterey")
+                    && adb.retimed_boot_detected == Some(false) =>
+            {
+                WARN_AMBER
+            }
+            Some(adb)
+                if adb.connected
+                    && adb.device_code.as_deref() == Some("seacliff")
+                    && adb.oc_module.is_none()
+                    && adb.panel_max_fps.unwrap_or(90) <= 90 =>
+            {
+                WARN_AMBER
+            }
+            _ => BORDER,
+        };
+
+        let refresh_label = if self.busy == BusyKind::Refreshing {
+            "Refreshing..."
+        } else {
+            "Refresh"
+        };
+        let can_refresh = !self.is_busy();
+
+        let mut do_refresh = false;
+        card_frame(border_col).show(ui, |ui| {
             let Some(ref st) = self.status else {
-                ui.label(RichText::new("Checking connected headset over ADB...").color(TEXT_MUTED));
+                ui.horizontal(|ui| {
+                    paint_status_dot(ui, TEXT_DIM);
+                    ui.label(
+                        RichText::new("Checking headset over ADB...")
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                    );
+                });
                 return;
             };
             let adb = &st.adb;
 
             if !adb.connected {
-                let msg = adb
+                let is_unauth = adb
                     .error
                     .as_deref()
-                    .unwrap_or("No headset connected over ADB.");
-                ui.label(RichText::new(msg).color(WARN_TEXT).size(13.0));
-                ui.label(
-                    RichText::new(
-                        "Connect your Meta Quest 1 or Meta Quest Pro over USB with USB Debugging enabled.",
+                    .is_some_and(|e| e.to_ascii_lowercase().contains("not authorized"));
+                let (dot, title, body) = if is_unauth {
+                    (
+                        WARN_AMBER,
+                        "Headset awaiting USB authorization",
+                        adb.error
+                            .as_deref()
+                            .unwrap_or("Accept the USB debugging prompt inside the headset."),
                     )
-                    .color(TEXT_MUTED)
-                    .size(12.0),
-                );
+                } else {
+                    (
+                        TEXT_DIM,
+                        "No headset over ADB",
+                        "Optional: connect Quest 1 or Quest Pro via USB to check its boot image or install the timing module.",
+                    )
+                };
+                if headset_header_row(ui, dot, title, TEXT_PRIMARY, refresh_label, can_refresh) {
+                    do_refresh = true;
+                }
+                ui.add_space(4.0);
+                ui.label(RichText::new(body).size(11.5).color(TEXT_DIM));
                 return;
             }
 
             if !adb.supported {
-                let msg = adb.unsupported_reason.as_deref().unwrap_or(
-                    "Unsupported headset connected. Only Meta Quest 1 and Meta Quest Pro are supported.",
+                let name = adb.device_name.as_deref().unwrap_or("Unknown headset");
+                let code = adb.device_code.as_deref().unwrap_or("unknown");
+                if headset_header_row(
+                    ui,
+                    ERR_RED,
+                    &format!("{name} ({code}) - Unsupported"),
+                    ERR_TEXT,
+                    refresh_label,
+                    can_refresh,
+                ) {
+                    do_refresh = true;
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Only Meta Quest 1 and Meta Quest Pro are supported.")
+                        .size(11.5)
+                        .color(TEXT_MUTED),
                 );
-                ui.label(RichText::new(msg).color(ERR_TEXT).size(13.0));
                 return;
             }
 
-            let name = adb.device_name.as_deref().unwrap_or("Quest");
             let code = adb.device_code.as_deref().unwrap_or("");
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                ui.painter().circle_filled(rect.center(), 3.5, OK_GREEN);
-                ui.label(
-                    RichText::new(format!("{name} ({code})"))
-                        .strong()
-                        .size(13.5)
-                        .color(TEXT_PRIMARY),
-                );
-            });
-            ui.add_space(4.0);
-
             if code == "monterey" {
                 match adb.retimed_boot_detected {
                     Some(false) => {
+                        if headset_header_row(
+                            ui,
+                            WARN_AMBER,
+                            "Meta Quest 1 - Stock 72 Hz boot detected",
+                            WARN_TEXT,
+                            refresh_label,
+                            can_refresh,
+                        ) {
+                            do_refresh = true;
+                        }
                         ui.add_space(4.0);
-                        banner_frame(WARN_AMBER).show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Stock Quest 1 boot image detected (display max: {} Hz).",
-                                        adb.panel_max_fps.unwrap_or(72)
-                                    ))
-                                    .strong()
-                                    .color(WARN_TEXT)
-                                    .size(12.5),
-                                );
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Install the 90 Hz / 104 Hz retimed boot patch first from the Discord server in {Q1_DISCORD_CHANNEL}:"
-                                    ))
-                                    .color(TEXT_PRIMARY)
-                                    .size(12.0),
-                                );
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .button(format!("Open Discord ({Q1_DISCORD_CHANNEL})"))
-                                        .clicked()
-                                    {
-                                        open_url_in_browser(Q1_DISCORD_URL);
-                                    }
-                                    ui.label(
-                                        RichText::new(Q1_DISCORD_URL)
-                                            .monospace()
-                                            .size(11.5)
-                                            .color(TEXT_MUTED),
-                                    );
-                                });
-                            });
+                        ui.label(
+                            RichText::new(format!(
+                                "Flash a 90/104 Hz retimed boot image first from Discord ({Q1_DISCORD_CHANNEL}):"
+                            ))
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if compact_ghost_button(
+                                ui,
+                                &format!("Open Discord ({Q1_DISCORD_CHANNEL})"),
+                                true,
+                            )
+                            .clicked()
+                            {
+                                open_url_in_browser(Q1_DISCORD_URL);
+                            }
+                            ui.label(
+                                RichText::new(Q1_DISCORD_URL)
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(TEXT_DIM),
+                            );
                         });
                     }
                     Some(true) => {
+                        let max_hz = adb.panel_max_fps.unwrap_or(104);
                         let mod_txt = match adb.timing_module_installed {
-                            Some(true) => "timing module installed",
-                            Some(false) => "timing module will be installed automatically",
-                            None => "timing module status unknown (root needed)",
+                            Some(true) => "Timing module installed.",
+                            Some(false) => "Timing module will be installed automatically.",
+                            None => "Timing module status unknown (root needed).",
                         };
-                        ui.label(
-                            RichText::new(format!(
-                                "Retimed boot image detected (panel max {} Hz) - {mod_txt}.",
-                                adb.panel_max_fps.unwrap_or(104)
-                            ))
-                            .color(TEXT_MUTED)
-                            .size(12.0),
-                        );
+                        if headset_header_row(
+                            ui,
+                            OK_GREEN,
+                            &format!("Meta Quest 1 - Retimed boot ({max_hz} Hz)"),
+                            TEXT_PRIMARY,
+                            refresh_label,
+                            can_refresh,
+                        ) {
+                            do_refresh = true;
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(mod_txt).size(11.5).color(TEXT_MUTED));
                     }
                     None => {
+                        if headset_header_row(
+                            ui,
+                            TEXT_DIM,
+                            "Meta Quest 1 - Connected over ADB",
+                            TEXT_PRIMARY,
+                            refresh_label,
+                            can_refresh,
+                        ) {
+                            do_refresh = true;
+                        }
+                        ui.add_space(4.0);
                         ui.label(
-                            RichText::new("Boot timing state unknown. Make sure a 90/104 Hz retimed boot image is installed.")
-                                .color(TEXT_MUTED)
-                                .size(12.0),
+                            RichText::new(
+                                "Boot timing unknown; make sure a 90/104 Hz retimed boot image is installed.",
+                            )
+                            .size(11.5)
+                            .color(TEXT_MUTED),
                         );
                     }
                 }
             } else if code == "seacliff" {
                 let panel_max = adb.panel_max_fps.unwrap_or(90);
                 if adb.oc_module.is_none() && panel_max <= 90 {
+                    if headset_header_row(
+                        ui,
+                        WARN_AMBER,
+                        &format!("Meta Quest Pro - Stock {panel_max} Hz detected"),
+                        WARN_TEXT,
+                        refresh_label,
+                        can_refresh,
+                    ) {
+                        do_refresh = true;
+                    }
                     ui.add_space(4.0);
-                    banner_frame(WARN_AMBER).show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "Stock Quest Pro detected ({panel_max} Hz max)."
-                                ))
-                                .strong()
-                                .color(WARN_TEXT)
-                                .size(12.5),
-                            );
-                            ui.label(
-                                RichText::new(
-                                    "Install CreoleVR/quest-pro-display-overclock (qp_refresh120 or qp_refresh165) in Magisk first.",
-                                )
-                                .color(TEXT_PRIMARY)
-                                .size(12.0),
-                            );
-                            ui.add_space(4.0);
-                            if ui.button("Open Quest Pro Overclock Repo").clicked() {
-                                open_url_in_browser(QPRO_OC_URL);
-                            }
-                        });
-                    });
+                    ui.label(
+                        RichText::new(
+                            "Install CreoleVR/quest-pro-display-overclock (qp_refresh120 or qp_refresh165) in Magisk first:",
+                        )
+                        .size(11.5)
+                        .color(TEXT_MUTED),
+                    );
+                    ui.add_space(6.0);
+                    if compact_ghost_button(ui, "Open Quest Pro Overclock Repo", true).clicked() {
+                        open_url_in_browser(QPRO_OC_URL);
+                    }
                 } else {
                     let oc = adb.oc_module.as_deref().unwrap_or("overclock");
                     let mod_txt = match adb.timing_module_installed {
-                        Some(true) => "timing module installed",
-                        Some(false) => "timing module will be generated and installed automatically",
-                        None => "timing module status unknown (root needed)",
+                        Some(true) => "Timing module installed.",
+                        Some(false) => "Timing module will be generated and installed automatically.",
+                        None => "Timing module status unknown (root needed).",
                     };
+                    if headset_header_row(
+                        ui,
+                        OK_GREEN,
+                        &format!("Meta Quest Pro - {oc} ({panel_max} Hz)"),
+                        TEXT_PRIMARY,
+                        refresh_label,
+                        can_refresh,
+                    ) {
+                        do_refresh = true;
+                    }
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(mod_txt).size(11.5).color(TEXT_MUTED));
+                }
+            }
+        });
+        if do_refresh {
+            self.spawn_refresh_status(ctx);
+        }
+    }
+
+    fn render_result_banner(&mut self, ui: &mut egui::Ui) {
+        let mut dismiss = false;
+        let Some(ref res) = self.result else {
+            return;
+        };
+        ui.add_space(12.0);
+        let border = if res.ok { OK_GREEN } else { ERR_RED };
+        card_frame(border).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                paint_status_dot(ui, border);
+                ui.label(
+                    RichText::new(&res.title)
+                        .size(12.0)
+                        .strong()
+                        .color(if res.ok { TEXT_PRIMARY } else { ERR_TEXT }),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if compact_ghost_button(ui, "x", true).on_hover_text("Dismiss").clicked() {
+                        dismiss = true;
+                    }
+                });
+            });
+            if !res.logs.is_empty() {
+                ui.add_space(4.0);
+                for item in &res.logs {
                     ui.label(
-                        RichText::new(format!(
-                            "Overclock detected ({oc}, max {panel_max} Hz) - {mod_txt}."
-                        ))
-                        .color(TEXT_MUTED)
-                        .size(12.0),
+                        RichText::new(format!("- {item}"))
+                            .size(11.0)
+                            .color(TEXT_MUTED),
                     );
                 }
             }
         });
-    }
-
-    fn render_actions(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        let gate = evaluate_install_gate(self.status.as_ref().map(|s| &s.adb));
-
-        ui.columns(2, |cols| {
-            let install_btn = egui::Button::new(
-                RichText::new("Install Patch")
-                    .size(14.0)
-                    .strong()
-                    .color(Color32::WHITE),
-            )
-            .fill(ACCENT)
-            .min_size(Vec2::new(cols[0].available_width(), 40.0));
-
-            let resp = cols[0].add_enabled(!self.busy && gate.allowed, install_btn);
-            let resp = if !gate.allowed {
-                resp.on_disabled_hover_text(&gate.reason)
-            } else {
-                resp
-            };
-            if resp.clicked() {
-                self.spawn_action(ctx, "Install Patch", |asar, adb| {
-                    install_patch(asar, adb, false, true)
-                });
-            }
-
-            let remove_btn = egui::Button::new(
-                RichText::new("Remove Patch")
-                    .size(14.0)
-                    .strong()
-                    .color(TEXT_PRIMARY),
-            )
-            .fill(CTRL_BG)
-            .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
-            .min_size(Vec2::new(cols[1].available_width(), 40.0));
-
-            if cols[1].add_enabled(!self.busy, remove_btn).clicked() {
-                self.spawn_action(ctx, "Remove Patch", |asar, adb| {
-                    remove_patch(asar, adb, true)
-                });
-            }
-        });
-
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(
-                "After installing, select your refresh rate directly inside Meta Horizon Link -> Devices -> Graphics Preferences.",
-            )
-            .size(12.0)
-            .color(TEXT_MUTED),
-        );
-
-        ui.add_space(10.0);
-        let fix_btn = egui::Button::new(
-            RichText::new("Fix: Meta Horizon Link won't launch").color(WARN_TEXT),
-        )
-        .fill(CTRL_BG)
-        .stroke(Stroke::new(1.0_f32, WARN_AMBER))
-        .min_size(Vec2::new(ui.available_width(), 32.0));
-
-        if ui
-            .add_enabled(!self.busy, fix_btn)
-            .on_hover_text(
-                "Deletes RefreshRate from the registry, closes hung Meta Horizon Link processes, and restarts OVRService",
-            )
-            .clicked()
-        {
-            self.spawn_action(ctx, "Meta Horizon Link launch fix", |_, _| {
-                fix_link_wont_launch(true)
-            });
+        if dismiss {
+            self.result = None;
         }
     }
 
-    fn render_result(&self, ui: &mut egui::Ui) {
-        let Some(ref res) = self.result else {
+    fn render_diagnostics_panel(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        if !self.show_diagnostics {
             return;
-        };
-        ui.add_space(10.0);
-        let border = if res.ok { OK_GREEN } else { ERR_RED };
-        banner_frame(border).show(ui, |ui| {
-            ui.vertical(|ui| {
+        }
+        ui.add_space(12.0);
+        card_frame(BORDER).show(ui, |ui| {
+            ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(&res.title)
+                    RichText::new("DIAGNOSTICS & LOG")
+                        .size(10.5)
                         .strong()
-                        .color(if res.ok { TEXT_PRIMARY } else { ERR_TEXT }),
+                        .color(TEXT_DIM),
                 );
-                for item in &res.logs {
-                    ui.label(RichText::new(format!("  - {item}")).size(12.0).color(TEXT_MUTED));
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let analyze_label = if self.busy == BusyKind::Diagnosing {
+                        "Analyzing..."
+                    } else {
+                        "Analyze OVRService Log"
+                    };
+                    if compact_ghost_button(ui, analyze_label, !self.is_busy()).clicked() {
+                        self.spawn_diagnose(ctx);
+                    }
+                });
             });
+
+            if let Some(ref d) = self.diag {
+                ui.add_space(6.0);
+                let summary = if !d.found {
+                    d.error.as_deref().unwrap_or("No log found.").to_string()
+                } else {
+                    d.findings.join(" ")
+                };
+                let col = if summary.contains("BOTTLENECK") || summary.contains("MISMATCH") {
+                    WARN_TEXT
+                } else if summary.starts_with("OK:") {
+                    OK_TEXT
+                } else {
+                    TEXT_MUTED
+                };
+                ui.label(RichText::new(summary).size(11.0).color(col));
+            }
+
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .fill(CONSOLE_BG)
+                .stroke(Stroke::new(1.0_f32, BORDER))
+                .corner_radius(CornerRadius::same(5))
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(130.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut self.tech_log)
+                                    .font(FontId::monospace(11.0))
+                                    .text_color(Color32::from_rgb(0xc9, 0xd1, 0xd9))
+                                    .desired_width(f32::INFINITY)
+                                    .frame(false)
+                                    .interactive(false),
+                            );
+                        });
+                });
         });
     }
 
-    fn render_diagnostics_drawer(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        ui.add_space(10.0);
-        card_frame().show(ui, |ui| {
-            egui::CollapsingHeader::new(
-                RichText::new("Diagnostics & Log")
-                    .strong()
-                    .size(12.0)
-                    .color(TEXT_MUTED),
-            )
-            .default_open(false)
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(!self.busy, egui::Button::new("Analyze OVRService Log"))
-                        .clicked()
-                    {
-                        self.spawn_diagnose(ctx);
-                    }
-                    if let Some(ref d) = self.diag {
-                        let summary = if !d.found {
-                            d.error.as_deref().unwrap_or("No log found.").to_string()
-                        } else {
-                            d.findings.join(" ")
-                        };
-                        let col = if summary.contains("BOTTLENECK") || summary.contains("MISMATCH") {
-                            WARN_TEXT
-                        } else if summary.starts_with("OK:") {
-                            Color32::from_rgb(0x56, 0xd3, 0x64)
-                        } else {
-                            TEXT_MUTED
-                        };
-                        ui.label(RichText::new(summary).size(11.5).color(col));
-                    }
+    fn render_footer(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if footer_toggle_button(ui, "Diagnostics & Log", self.show_diagnostics, TEXT_DIM, TEXT_MUTED).clicked() {
+                self.show_diagnostics = !self.show_diagnostics;
+                let (cur_w, cur_h) = ctx.input(|i| {
+                    i.viewport()
+                        .inner_rect
+                        .map(|r| (r.width(), r.height()))
+                        .unwrap_or((BASE_WIN_W, BASE_WIN_H))
                 });
-                ui.add_space(6.0);
-                egui::Frame::new()
-                    .fill(CONSOLE_BG)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .max_height(140.0)
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut self.tech_log)
-                                        .font(FontId::monospace(11.5))
-                                        .text_color(Color32::from_rgb(0xc9, 0xd1, 0xd9))
-                                        .desired_width(f32::INFINITY)
-                                        .frame(false)
-                                        .interactive(false),
-                                );
-                            });
-                    });
+                let new_h = if self.show_diagnostics {
+                    cur_h + DIAG_EXTRA_H
+                } else {
+                    (cur_h - DIAG_EXTRA_H).max(BASE_WIN_H)
+                };
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(cur_w, new_h)));
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let repair = footer_link_button(
+                    ui,
+                    "Link won't launch? Repair",
+                    !self.is_busy(),
+                    LINK_REPAIR,
+                    LINK_REPAIR_HOVER,
+                )
+                .on_hover_text(
+                    "Deletes RefreshRate from the registry, closes hung Meta Horizon Link processes, and restarts OVRService.",
+                );
+                if repair.clicked() {
+                    self.spawn_action(
+                        ctx,
+                        "Meta Horizon Link Repair",
+                        "Repairing Meta Horizon Link...",
+                        false,
+                        |_, _| fix_link_wont_launch(true),
+                    );
+                }
             });
         });
     }
@@ -651,48 +904,283 @@ impl eframe::App for UnLinkedApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events();
 
+        egui::TopBottomPanel::bottom("unlinked_footer")
+            .show_separator_line(true)
+            .frame(
+                egui::Frame::new()
+                    .fill(FOOTER_BG)
+                    .inner_margin(egui::Margin::symmetric(16, 9)),
+            )
+            .show(ctx, |ui| {
+                self.render_footer(ctx, ui);
+            });
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(BG_DARK)
-                    .inner_margin(egui::Margin::symmetric(18, 14)),
+                    .inner_margin(egui::Margin::symmetric(24, 18)),
             )
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.render_header(ui);
-                    self.render_headset_card(ctx, ui);
-                    ui.add_space(12.0);
-                    self.render_actions(ctx, ui);
-                    self.render_result(ui);
-                    self.render_diagnostics_drawer(ctx, ui);
-                });
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.render_hero_brand(ui);
+                        ui.add_space(18.0);
+                        self.render_primary_action(ctx, ui);
+                        ui.add_space(16.0);
+                        self.render_headset_strip(ctx, ui);
+                        self.render_result_banner(ui);
+                        self.render_diagnostics_panel(ctx, ui);
+                    });
             });
     }
 }
 
-fn card_frame() -> egui::Frame {
+fn headset_header_row(
+    ui: &mut egui::Ui,
+    dot_color: Color32,
+    title: &str,
+    title_color: Color32,
+    refresh_label: &str,
+    can_refresh: bool,
+) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        paint_status_dot(ui, dot_color);
+        ui.label(
+            RichText::new(title)
+                .size(12.0)
+                .strong()
+                .color(title_color),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if compact_ghost_button(ui, refresh_label, can_refresh).clicked() {
+                clicked = true;
+            }
+        });
+    });
+    clicked
+}
+
+fn hero_action_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: bool,
+    show_spinner: bool,
+    palette: ActionPalette,
+) -> egui::Response {
+    let desired = Vec2::new(ui.available_width(), 48.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(desired, sense);
+    let hovered = enabled && resp.hovered();
+    let down = enabled && resp.is_pointer_button_down_on();
+
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let (fill, border, text_col) = if !enabled {
+        (
+            palette.disabled_fill,
+            palette.disabled_border,
+            palette.disabled_text,
+        )
+    } else if down {
+        (palette.active_fill, palette.hover_border, palette.text)
+    } else if hovered {
+        (palette.hover_fill, palette.hover_border, palette.text)
+    } else {
+        (palette.fill, palette.border, palette.text)
+    };
+
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(8),
+        fill,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+
+    let galley = WidgetText::from(RichText::new(label).size(15.0).strong().color(text_col))
+        .into_galley(
+            ui,
+            Some(TextWrapMode::Truncate),
+            (rect.width() - 32.0).max(0.0),
+            TextStyle::Button,
+        );
+
+    let spinner_size = 14.0;
+    let spinner_gap = 8.0;
+    let content_w = if show_spinner {
+        spinner_size + spinner_gap + galley.size().x
+    } else {
+        galley.size().x
+    };
+    let start_x = rect.center().x - content_w * 0.5;
+    let text_x = if show_spinner {
+        let spinner_rect = Rect::from_center_size(
+            Pos2::new(start_x + spinner_size * 0.5, rect.center().y),
+            Vec2::splat(spinner_size),
+        );
+        ui.put(
+            spinner_rect,
+            egui::Spinner::new().size(spinner_size).color(text_col),
+        );
+        start_x + spinner_size + spinner_gap
+    } else {
+        start_x
+    };
+
+    let text_pos = Pos2::new(text_x, rect.center().y - galley.size().y * 0.5);
+    ui.painter().galley(text_pos, galley, text_col);
+    resp
+}
+
+fn footer_toggle_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    expanded: bool,
+    color: Color32,
+    hover_color: Color32,
+) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), FontId::proportional(11.5), color);
+    let icon_w = 10.0;
+    let gap = 5.0;
+    let desired = Vec2::new(icon_w + gap + galley.size().x + 4.0, galley.size().y + 2.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let col = if hovered { hover_color } else { color };
+    let cx = rect.left() + 5.0;
+    let cy = rect.center().y;
+    let tri = if expanded {
+        vec![
+            Pos2::new(cx - 3.5, cy - 2.0),
+            Pos2::new(cx + 3.5, cy - 2.0),
+            Pos2::new(cx, cy + 2.8),
+        ]
+    } else {
+        vec![
+            Pos2::new(cx - 2.0, cy - 3.5),
+            Pos2::new(cx + 2.8, cy),
+            Pos2::new(cx - 2.0, cy + 3.5),
+        ]
+    };
+    ui.painter()
+        .add(egui::Shape::convex_polygon(tri, col, Stroke::NONE));
+
+    let text_pos = Pos2::new(
+        rect.left() + icon_w + gap,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    let gw = galley.size().x;
+    ui.painter().galley(text_pos, galley, col);
+    if hovered {
+        let y = rect.bottom() - 1.5;
+        ui.painter().line_segment(
+            [Pos2::new(text_pos.x, y), Pos2::new(text_pos.x + gw, y)],
+            Stroke::new(1.0_f32, col),
+        );
+    }
+    resp
+}
+
+fn footer_link_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    enabled: bool,
+    color: Color32,
+    hover_color: Color32,
+) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), FontId::proportional(11.5), color);
+    let desired = galley.size() + Vec2::new(4.0, 2.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(desired, sense);
+    let hovered = enabled && resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let col = if !enabled {
+        TEXT_DIM
+    } else if hovered {
+        hover_color
+    } else {
+        color
+    };
+    let text_pos = Pos2::new(rect.left() + 2.0, rect.center().y - galley.size().y * 0.5);
+    let gw = galley.size().x;
+    ui.painter().galley(text_pos, galley, col);
+    if hovered {
+        let y = rect.bottom() - 1.5;
+        ui.painter()
+            .line_segment([Pos2::new(text_pos.x, y), Pos2::new(text_pos.x + gw, y)], Stroke::new(1.0_f32, col));
+    }
+    resp
+}
+
+fn compact_ghost_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    let text_col = if enabled { TEXT_PRIMARY } else { TEXT_DIM };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), FontId::proportional(11.5), text_col);
+    let desired = Vec2::new(galley.size().x + 16.0, (galley.size().y + 8.0).max(22.0));
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(desired, sense);
+    let hovered = enabled && resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let fill = if hovered { CTRL_HOVER } else { CTRL_BG };
+    let border = if hovered {
+        BORDER_STRONG
+    } else {
+        Color32::from_rgb(0x2e, 0x31, 0x39)
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(5),
+        fill,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+    let text_pos = Pos2::new(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(text_pos, galley, text_col);
+    resp
+}
+
+fn paint_status_dot(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.2, color);
+}
+
+fn card_frame(border_color: Color32) -> egui::Frame {
     egui::Frame::new()
         .fill(PANEL_BG)
-        .stroke(Stroke::new(1.0_f32, BORDER))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(14, 12))
-}
-
-fn banner_frame(stroke_color: Color32) -> egui::Frame {
-    egui::Frame::new()
-        .fill(Color32::from_rgb(0x17, 0x19, 0x1e))
-        .stroke(Stroke::new(1.0_f32, stroke_color))
-        .corner_radius(CornerRadius::same(6))
+        .stroke(Stroke::new(1.0_f32, border_color))
+        .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(12, 10))
-}
-
-fn status_pill(ui: &mut egui::Ui, dot_color: Color32, text: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 3.5, dot_color);
-        ui.label(RichText::new(text).size(12.0).color(TEXT_MUTED));
-    });
 }
 
 fn apply_flat_dark_style(ctx: &egui::Context) {
@@ -701,9 +1189,9 @@ fn apply_flat_dark_style(ctx: &egui::Context) {
     visuals.panel_fill = BG_DARK;
     visuals.extreme_bg_color = CONSOLE_BG;
     visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
-    visuals.window_corner_radius = CornerRadius::same(6);
-    visuals.selection.bg_fill = ACCENT;
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.window_corner_radius = CornerRadius::same(8);
+    visuals.selection.bg_fill = INSTALL_PALETTE.fill;
+    visuals.selection.stroke = Stroke::new(1.0_f32, INSTALL_PALETTE.fill);
     visuals.widgets.noninteractive.bg_fill = PANEL_BG;
     visuals.widgets.noninteractive.weak_bg_fill = PANEL_BG;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
@@ -717,16 +1205,16 @@ fn apply_flat_dark_style(ctx: &egui::Context) {
     visuals.widgets.hovered.weak_bg_fill = CTRL_HOVER;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
-    visuals.widgets.active.bg_fill = ACCENT;
-    visuals.widgets.active.weak_bg_fill = ACCENT;
+    visuals.widgets.active.bg_fill = INSTALL_PALETTE.active_fill;
+    visuals.widgets.active.weak_bg_fill = INSTALL_PALETTE.active_fill;
     visuals.widgets.active.corner_radius = CornerRadius::same(6);
     ctx.set_visuals(visuals);
 }
 
 pub fn launch_native_gui(asar_path: &Path, adb_path: Option<&str>) -> i32 {
     let mut vp = egui::ViewportBuilder::default()
-        .with_inner_size([660.0, 490.0])
-        .with_min_inner_size([580.0, 440.0])
+        .with_inner_size([BASE_WIN_W, BASE_WIN_H])
+        .with_min_inner_size([MIN_WIN_W, MIN_WIN_H])
         .with_title(APP_TITLE);
 
     if let Ok((rgba, width, height)) = decode_png_rgba(ICON_PNG) {
@@ -774,7 +1262,7 @@ mod tests {
         assert!(!evaluate_install_gate(None).allowed);
 
         let disconnected = AdbStatus::default();
-        assert!(!evaluate_install_gate(Some(&disconnected)).allowed);
+        assert!(evaluate_install_gate(Some(&disconnected)).allowed);
 
         let unsupported = AdbStatus {
             connected: true,

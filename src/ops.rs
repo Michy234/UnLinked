@@ -151,98 +151,132 @@ pub fn install_patch(
     let mut logs = Vec::new();
     let adb_info = detect_adb_headset(adb_path);
 
-    if !adb_info.connected {
+    if adb_info.connected {
+        if !adb_info.supported {
+            return (
+                false,
+                vec![adb_info.unsupported_reason.unwrap_or_else(|| {
+                    "Unsupported headset connected. UnLinked only supports Meta Quest 1 and Meta Quest Pro.".to_string()
+                })],
+            );
+        }
+
+        let dev_code = adb_info.device_code.as_deref().unwrap_or("");
+        match dev_code {
+            "monterey" => {
+                if adb_info.retimed_boot_detected == Some(false) && !force {
+                    return (
+                        false,
+                        vec![format!(
+                            "Stock Quest 1 boot image detected (72 Hz max). You must flash a 90 Hz / 104 Hz retimed boot image first. Get it on Discord in {Q1_DISCORD_CHANNEL}: {Q1_DISCORD_URL}"
+                        )],
+                    );
+                }
+            }
+            "seacliff" => {
+                let panel_max = adb_info.panel_max_fps.unwrap_or(90);
+                if adb_info.oc_module.is_none() && panel_max <= 90 && !force {
+                    return (
+                        false,
+                        vec![format!(
+                            "Stock Meta Quest Pro detected ({panel_max} Hz max). Install CreoleVR/quest-pro-display-overclock (qp_refresh120 or qp_refresh165) in Magisk first: {QPRO_OC_URL}"
+                        )],
+                    );
+                }
+            }
+            other => {
+                return (
+                    false,
+                    vec![format!(
+                        "Unsupported headset '{other}'. UnLinked only supports Meta Quest 1 and Meta Quest Pro."
+                    )],
+                );
+            }
+        }
+    }
+
+    let asar_info = check_asar_status(asar_path);
+    if !asar_info.exists {
         return (
             false,
             vec![format!(
-                "No headset connected over ADB. Connect your Meta Quest 1 or Meta Quest Pro over USB with USB Debugging enabled before installing the patch. ({})",
-                adb_info.error.unwrap_or_else(|| "no ADB device found".to_string())
+                "Meta Horizon Link app.asar not found at {}.",
+                asar_path.display()
+            )],
+        );
+    }
+    if asar_info.unknown > 0 {
+        return (
+            false,
+            vec![format!(
+                "Cannot patch app.asar: {}",
+                asar_info
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "pattern mismatch in app.asar".to_string())
             )],
         );
     }
 
-    if !adb_info.supported {
-        return (
-            false,
-            vec![adb_info.unsupported_reason.unwrap_or_else(|| {
-                "Unsupported headset connected. UnLinked only supports Meta Quest 1 and Meta Quest Pro.".to_string()
-            })],
-        );
-    }
-
-    let dev_code = adb_info.device_code.as_deref().unwrap_or("");
     let mut needs_reboot = false;
-    let (family, extra_rates): (&str, Vec<u32>) = match dev_code {
-        "monterey" => {
-            if adb_info.retimed_boot_detected == Some(false) && !force {
-                return (
-                    false,
-                    vec![format!(
-                        "Stock Quest 1 boot image detected (72 Hz max). You must flash a 90 Hz / 104 Hz retimed boot image first. Get it on Discord in {Q1_DISCORD_CHANNEL}: {Q1_DISCORD_URL}"
-                    )],
-                );
-            }
-            if adb_info.timing_module_installed != Some(true) {
-                match deploy_q1_timing_module(adb_path) {
-                    Ok(m) => {
-                        logs.push(m);
-                        needs_reboot = true;
+    let (family, extra_rates): (&str, Vec<u32>) = if !adb_info.connected {
+        logs.push(
+            "No headset connected over ADB; installing PC patch only (72 / 90 / 104 Hz). Connect your headset over USB later if you want UnLinked to verify its boot image or install the timing module.".to_string(),
+        );
+        ("quest1", vec![72, 90, 104])
+    } else {
+        let dev_code = adb_info.device_code.as_deref().unwrap_or("");
+        let (fam, rates) = match dev_code {
+            "monterey" => {
+                if adb_info.timing_module_installed != Some(true) {
+                    match deploy_q1_timing_module(adb_path) {
+                        Ok(m) => {
+                            logs.push(m);
+                            needs_reboot = true;
+                        }
+                        Err(e) => {
+                            logs.push(e);
+                            return (false, logs);
+                        }
                     }
-                    Err(e) => {
-                        logs.push(e);
-                        return (false, logs);
-                    }
+                } else {
+                    logs.push("Quest 1 timing module (q1_link_104hz) is already installed.".to_string());
                 }
-            } else {
-                logs.push("Quest 1 timing module (q1_link_104hz) is already installed.".to_string());
+                ("quest1", vec![72, 90, 104])
             }
-            ("quest1", vec![72, 90, 104])
-        }
-        "seacliff" => {
-            let panel_max = adb_info.panel_max_fps.unwrap_or(90);
-            if adb_info.oc_module.is_none() && panel_max <= 90 && !force {
-                return (
-                    false,
-                    vec![format!(
-                        "Stock Meta Quest Pro detected ({panel_max} Hz max). Install CreoleVR/quest-pro-display-overclock (qp_refresh120 or qp_refresh165) in Magisk first: {QPRO_OC_URL}"
-                    )],
-                );
-            }
-            if adb_info.timing_module_installed != Some(true) {
-                match deploy_qpro_timing_module(adb_path) {
-                    Ok(m) => {
-                        logs.push(m);
-                        needs_reboot = true;
+            "seacliff" => {
+                let panel_max = adb_info.panel_max_fps.unwrap_or(90);
+                if adb_info.timing_module_installed != Some(true) {
+                    match deploy_qpro_timing_module(adb_path) {
+                        Ok(m) => {
+                            logs.push(m);
+                            needs_reboot = true;
+                        }
+                        Err(e) => {
+                            logs.push(e);
+                            return (false, logs);
+                        }
                     }
-                    Err(e) => {
-                        logs.push(e);
-                        return (false, logs);
-                    }
+                } else {
+                    logs.push("Quest Pro timing module (qpro_link_oc) is already installed.".to_string());
                 }
-            } else {
-                logs.push("Quest Pro timing module (qpro_link_oc) is already installed.".to_string());
+                let rates = if adb_info.oc_module.as_deref() == Some("qp_refresh165") || panel_max >= 165 {
+                    vec![72, 90, 100, 110, 120, 144, 165, 180]
+                } else {
+                    vec![72, 90, 100, 110, 120]
+                };
+                ("questpro", rates)
             }
-            let rates = if adb_info.oc_module.as_deref() == Some("qp_refresh165") || panel_max >= 165 {
-                vec![72, 90, 100, 110, 120, 144, 165, 180]
-            } else {
-                vec![72, 90, 100, 110, 120]
-            };
-            ("questpro", rates)
-        }
-        other => {
-            return (
-                false,
-                vec![format!(
-                    "Unsupported headset '{other}'. UnLinked only supports Meta Quest 1 and Meta Quest Pro."
-                )],
-            );
-        }
-    };
+            _ => unreachable!("unsupported headset returned early"),
+        };
 
-    match enable_all_refresh_rates_adb(adb_path) {
-        Ok(m) => logs.push(m),
-        Err(e) => logs.push(format!("Warning: {e}")),
-    }
+        match enable_all_refresh_rates_adb(adb_path) {
+            Ok(m) => logs.push(m),
+            Err(e) => logs.push(format!("Warning: {e}")),
+        }
+
+        (fam, rates)
+    };
 
     let prev_hook = read_ui_hook_config();
     let current_reg = read_hkcu_remote_headset();
@@ -261,15 +295,7 @@ pub fn install_patch(
 
     let mut elev_ops = ElevatedOps::default();
     let mut needs_elev = false;
-    let asar_info = check_asar_status(asar_path);
-    if asar_info.unknown > 0 {
-        logs.push(format!(
-            "UI patch warning: {}",
-            asar_info
-                .error
-                .unwrap_or_else(|| "pattern mismatch in app.asar".to_string())
-        ));
-    } else if asar_info.pending > 0 {
+    if asar_info.pending > 0 {
         elev_ops.asar_action = Some("patch".to_string());
         elev_ops.asar_path = Some(asar_path.to_string_lossy().to_string());
         needs_elev = true;
@@ -438,4 +464,29 @@ pub fn fix_link_wont_launch(restart_service: bool) -> (bool, Vec<String>) {
 
     logs.push("Launch fix complete. You can now open Meta Horizon Link normally.".to_string());
     (true, logs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_patch_allows_offline_adb_and_checks_asar() {
+        let (ok, logs) = install_patch(
+            Path::new(r"Z:\nonexistent_unlinked_test\app.asar"),
+            Some(r"Z:\nonexistent_adb\adb.exe"),
+            false,
+            false,
+        );
+        assert!(!ok);
+        let joined = logs.join("\n");
+        assert!(
+            joined.contains("app.asar not found"),
+            "Expected missing app.asar error, got: {joined}"
+        );
+        assert!(
+            !joined.contains("No headset connected over ADB"),
+            "Should not block on missing ADB: {joined}"
+        );
+    }
 }

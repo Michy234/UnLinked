@@ -135,7 +135,7 @@ OPTIONS:
   -h, --help          Show this help message
   -V, --version       Print version
       --gui           Launch the native desktop window
-      --install       Install the Meta Horizon Link patch and headset timing module over ADB
+      --install       Install the Meta Horizon Link patch (verifies headset and installs timing module if connected over ADB)
       --remove        Remove the patch, restore app.asar.bak, and reset overrides (also accepts --reset)
       --fix-launch    Fix Meta Horizon Link failing to launch (clears RefreshRate and restarts OVRService)
       --status        Show patch, OVRService, app.asar, and connected headset status

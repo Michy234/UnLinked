@@ -4,7 +4,7 @@
 
 <h1 align="center">UnLinked</h1>
 
-UnLinked is a one-click Windows patcher for Meta Horizon Link on Meta Quest 1 (`monterey`) and Meta Quest Pro (`seacliff`). Click **Install Patch** once, then pick your refresh rate directly inside Meta Horizon Link under Devices -> Graphics Preferences. Click **Remove Patch** anytime to restore everything back to stock.
+UnLinked is a one-click Windows patcher for Meta Horizon Link on Meta Quest 1 (`monterey`) and Meta Quest Pro (`seacliff`). Click **Install Patch** once, then pick your refresh rate directly inside Meta Horizon Link under Devices -> Graphics Preferences. When installed, the same button switches to **Uninstall Patch** to restore everything back to stock.
 
 ## Supported headsets
 
@@ -17,17 +17,17 @@ Quest 2, Quest 3, and Quest 3S are not supported because official Meta Horizon L
 
 ## How it works
 
-1. Connect your Quest 1 or Quest Pro over USB with ADB enabled and run `UnLinked.exe`.
-2. Click **Install Patch**. UnLinked checks the headset boot/overclock state, installs the matching `xrs-hmdconfig.capnp.bin` Magisk timing module if needed, enables `debug.oculus.allRefreshRates`, patches `app.asar` (saving an automatic `app.asar.bak`), installs the local UI hook in `%LOCALAPPDATA%\Oculus`, and restarts `OVRService`.
+1. Run `UnLinked.exe` (ADB is optional). If you also connect your Quest 1 or Quest Pro over USB with USB Debugging enabled, UnLinked checks its boot/overclock state first (and redirects stock Quest 1 headsets to `#community-methods` on Discord: https://discord.gg/6JSH88u2Rd).
+2. Click **Install Patch**. UnLinked patches `app.asar` (saving an automatic `app.asar.bak`), installs the local UI hook in `%LOCALAPPDATA%\Oculus`, restarts `OVRService`, and when a supported headset is connected over ADB it also installs the matching `xrs-hmdconfig.capnp.bin` Magisk timing module if needed and enables `debug.oculus.allRefreshRates`.
 3. Reboot your headset if a timing module was just installed. From then on, switch refresh rates directly inside **Meta Horizon Link -> Devices -> Graphics Preferences** (UnLinked does not need to stay open).
-4. Click **Remove Patch** anytime to clear registry overrides, remove the UI hook, restore `app.asar.bak`, restart `OVRService`, and remove the headset timing module if plugged in.
+4. Click **Uninstall Patch** anytime to clear registry overrides, remove the UI hook, restore `app.asar.bak`, restart `OVRService`, and remove the headset timing module if plugged in.
 
-If Meta Horizon Link hangs or fails to open after a refresh rate change, click **Fix: Meta Horizon Link won't launch** (or run `--fix-launch`) to clear `HKCU\Software\Oculus\RemoteHeadset\RefreshRate`, close any hung client process, and restart `OVRService`.
+If Meta Horizon Link hangs or fails to open after a refresh rate change, click **Link won't launch? Repair** in the bottom-right corner (or run `--fix-launch`) to clear `HKCU\Software\Oculus\RemoteHeadset\RefreshRate`, close any hung client process, and restart `OVRService`.
 
 ## CLI usage
 
 ```bat
-:: Install patch (requires Quest 1 / Quest Pro connected via ADB)
+:: Install patch (ADB is optional; checks headset and installs timing module if connected)
 UnLinked.exe --install
 
 :: Remove patch and restore stock Meta Horizon Link (works offline)
