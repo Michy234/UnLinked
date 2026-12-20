@@ -573,6 +573,18 @@ pub fn remove_patch(
     (true, logs)
 }
 
+pub fn link_bootloop_troubleshooting_steps() -> Vec<String> {
+    vec![
+        "Troubleshooting (why Meta Horizon Link bootloops or fails to launch):".to_string(),
+        "1. Headset timing module missing or inactive (most common): even with a 90/104 Hz retimed boot image, stock headset config only supports 72 Hz. Connect your headset over USB (ADB) and click 'Install Timing Module', or install /sdcard/Download/q1_link_104hz.zip (Quest 1) or /sdcard/Download/qpro_link_oc.zip (Quest Pro) manually in Magisk -> Modules -> Install from storage, then REBOOT the headset.".to_string(),
+        "2. Headset not rebooted after Magisk install: Magisk modules only activate after a full reboot. Reconnect USB and verify UnLinked reports 'Timing module active' before selecting >72 Hz.".to_string(),
+        "3. Stock boot image / missing display overclock: Quest 1 requires a 90/104 Hz retimed boot image (Discord #community-methods); Quest Pro requires qp_refresh120 or qp_refresh165.".to_string(),
+        "4. Unsupported headset plugged in with custom Hz active: connecting a Quest 2 / 3 / 3S while RefreshRate is set to a custom value crashes OVRServer (-6100 No timing info).".to_string(),
+        "5. Reinstalling Meta Horizon Link does not clear HKCU\\Software\\Oculus\\RemoteHeadset\\RefreshRate (this Repair step clears it).".to_string(),
+        "6. Still bootlooping? Open 'Diagnostics & Log' -> click 'Save Support Log' (or run --export-log) and share the file on Discord (#community-methods).".to_string(),
+    ]
+}
+
 pub fn fix_link_wont_launch(restart_service: bool) -> (bool, Vec<String>) {
     logger::log_event(
         "REPAIR",
@@ -622,6 +634,7 @@ pub fn fix_link_wont_launch(restart_service: bool) -> (bool, Vec<String>) {
     }
 
     logs.push("Launch fix complete. You can now open Meta Horizon Link normally.".to_string());
+    logs.extend(link_bootloop_troubleshooting_steps());
     logger::log_lines("REPAIR", &logs);
     (true, logs)
 }
@@ -648,5 +661,19 @@ mod tests {
             !joined.contains("No headset connected over ADB"),
             "Should not block on missing ADB: {joined}"
         );
+    }
+
+    #[test]
+    fn bootloop_troubleshooting_covers_module_and_causes() {
+        let steps = link_bootloop_troubleshooting_steps();
+        let joined = steps.join("\n");
+        assert!(steps.len() == 7);
+        assert!(joined.contains("q1_link_104hz.zip"));
+        assert!(joined.contains("qpro_link_oc.zip"));
+        assert!(joined.contains("Magisk"));
+        assert!(joined.contains("REBOOT"));
+        assert!(joined.contains("RefreshRate"));
+        assert!(joined.contains("-6100 No timing info"));
+        assert!(joined.contains("--export-log"));
     }
 }

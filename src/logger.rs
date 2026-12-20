@@ -104,6 +104,7 @@ pub fn redact_username_for(text: &str, username: &str) -> String {
     let mut out = text.to_string();
     for (needle, replacement) in [
         (format!(r"\Users\{user}"), r"\Users\<USER>".to_string()),
+        (format!(r"\\Users\\{user}"), r"\\Users\\<USER>".to_string()),
         (format!("/Users/{user}"), "/Users/<USER>".to_string()),
     ] {
         let needle_lower = needle.to_ascii_lowercase();
@@ -132,9 +133,36 @@ pub fn redact_username_for(text: &str, username: &str) -> String {
     out
 }
 
+pub fn redact_usernames(text: &str, names: &[&str]) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    let mut out = text.to_string();
+    for &raw in names {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if seen.iter().any(|s| s == &lower) {
+            continue;
+        }
+        seen.push(lower);
+        out = redact_username_for(&out, trimmed);
+    }
+    out
+}
+
 pub fn redact_username(text: &str) -> String {
-    let username = env::var("USERNAME").unwrap_or_default();
-    redact_username_for(text, &username)
+    let mut owned: Vec<String> = Vec::new();
+    if let Ok(u) = env::var("USERNAME") {
+        owned.push(u);
+    }
+    if let Ok(profile) = env::var("USERPROFILE") {
+        if let Some(name) = Path::new(&profile).file_name().and_then(|s| s.to_str()) {
+            owned.push(name.to_string());
+        }
+    }
+    let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
+    redact_usernames(text, &refs)
 }
 
 fn read_tail_lines(path: &Path, max_lines: usize) -> Vec<String> {
@@ -238,7 +266,8 @@ pub fn build_support_log(asar_path: &Path, adb_path: Option<&str>) -> String {
     out.push(format!("retimed_boot_detected: {}", opt_bool(a.retimed_boot_detected)));
     out.push(format!("timing_module_installed: {}", opt_bool(a.timing_module_installed)));
     out.push(format!("timing_module_pending_reboot: {}", a.timing_module_pending_reboot));
-    out.push(format!("root_available: {}", a.root_available));
+    out.push(format!("root_available: {} (method: {:?})", a.root_available, a.root_method));
+    out.push(format!("magisk_path: {}", a.magisk_path.as_deref().unwrap_or("None")));
     out.push(format!("oc_module: {}", a.oc_module.as_deref().unwrap_or("None")));
     out.push(format!(
         "refresh_rate: {} | all_refresh_rates: {} | sf_refresh_rate: {}",
@@ -274,6 +303,27 @@ pub fn build_support_log(asar_path: &Path, adb_path: Option<&str>) -> String {
     } else {
         for d in &excerpts.crash_dumps {
             out.push(format!("  {d}"));
+        }
+    }
+
+    out.push(String::new());
+    out.push("=== Recent Service Logs (newest 6) ===".to_string());
+    if excerpts.service_files_summary.is_empty() {
+        out.push("  (none)".to_string());
+    } else {
+        for s in &excerpts.service_files_summary {
+            out.push(format!("  {s}"));
+        }
+    }
+
+    out.push(String::new());
+    out.push("=== Raw Service Log Tails (last 35 lines of newest 2 non-empty logs) ===".to_string());
+    if excerpts.service_raw_tails.is_empty() {
+        out.push("  (none)".to_string());
+    } else {
+        for (fname, lines) in &excerpts.service_raw_tails {
+            out.push(format!("--- {fname} ---"));
+            out.extend(lines.iter().cloned());
         }
     }
 
@@ -401,12 +451,20 @@ mod tests {
 
     #[test]
     fn redacts_username_case_insensitively() {
-        let sample = r"Path C:\Users\Alice\AppData\Local\Oculus and c:\users\alice\Desktop\log.txt and C:\Users\AliceBob\file.txt and /Users/ALICE/test";
+        let sample = r"Path C:\Users\Alice\AppData\Local\Oculus and c:\users\alice\Desktop\log.txt and C:\\Users\\Alice\\AppData and C:\Users\AliceBob\file.txt and /Users/ALICE/test";
         let got = redact_username_for(sample, "Alice");
         assert!(got.contains(r"C:\Users\<USER>\AppData\Local\Oculus"), "{got}");
         assert!(got.contains(r"c:\Users\<USER>\Desktop\log.txt"), "{got}");
+        assert!(got.contains(r"C:\\Users\\<USER>\\AppData"), "{got}");
         assert!(got.contains(r"C:\Users\AliceBob\file.txt"), "{got}");
         assert!(got.contains("/Users/<USER>/test"), "{got}");
+
+        let multi = r"C:\Users\marco\AppData\Local\Oculus and C:\\Users\\marco\\Desktop and /Users/michy234/file";
+        let got_multi = redact_usernames(multi, &["michy234", "marco", "MARCO"]);
+        assert_eq!(
+            got_multi,
+            r"C:\Users\<USER>\AppData\Local\Oculus and C:\\Users\\<USER>\\Desktop and /Users/<USER>/file"
+        );
     }
 
     #[test]

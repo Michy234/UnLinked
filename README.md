@@ -31,6 +31,20 @@ Quest 2, Quest 3, and Quest 3S are not supported because official Meta Horizon L
 
 If Meta Horizon Link hangs or fails to open after a refresh rate change, click **Link won't launch? Repair** in the bottom-right corner (or run `--fix-launch`) to clear `HKCU\Software\Oculus\RemoteHeadset\RefreshRate`, close any hung client process, and restart `OVRService`.
 
+## Troubleshooting
+
+If Meta Horizon Link bootloops, restarts every few seconds, or fails to launch after changing the refresh rate:
+
+1. **Reset the active refresh rate first.** Click **Link won't launch? Repair** in the bottom-right corner of UnLinked (or run `UnLinked.exe --fix-launch`). Reinstalling Meta Horizon Link does not clear `HKCU\Software\Oculus\RemoteHeadset\RefreshRate`, which is why the bootloop persists until Repair clears it.
+2. **Headset timing module missing or inactive (most common cause).** Even with a 90/104 Hz retimed boot image or Quest Pro overclock, the headset's stock `xrs-hmdconfig.capnp.bin` only advertises stock refresh rates. Selecting anything higher causes `OVRServer` to crash (`-6100 No timing info`).
+   - Connect your headset over USB with USB Debugging enabled, click **Refresh**, and click **Install Timing Module**.
+   - If automatic installation fails (for example, `adb root` and `su` are both unavailable), open Magisk on the headset -> **Modules** -> **Install from storage**, select `/sdcard/Download/q1_link_104hz.zip` (Quest 1) or `/sdcard/Download/qpro_link_oc.zip` (Quest Pro), and reboot the headset.
+3. **Module pending reboot or disabled in Magisk.** Magisk modules only activate after a full headset reboot. Also check that `q1_link_104hz` or `qpro_link_oc` is enabled (not disabled) in Magisk, then reconnect USB and confirm UnLinked reports **Timing module active** before selecting a higher refresh rate.
+4. **ADB disconnected or root unavailable.** UnLinked can patch the PC client without ADB, but it cannot verify the headset boot image or install the Magisk module unless the headset is connected and authorized over USB with `adb root` or Magisk shell `su` access. Always verify the headset status after connecting USB.
+5. **Stock boot image or missing display overclock.** Quest 1 requires a 90/104 Hz retimed boot image (available on Discord in `#community-methods`: https://discord.gg/6JSH88u2Rd). Quest Pro requires `qp_refresh120` or `qp_refresh165` from [CreoleVR/quest-pro-display-overclock](https://github.com/CreoleVR/quest-pro-display-overclock).
+6. **Unsupported headset plugged in with custom Hz active.** Connecting a Quest 2, Quest 3, or Quest 3S while `RefreshRate` is set to a custom value crashes `OVRServer` (`-6100 No timing info`). Run **Link won't launch? Repair** before using an unsupported headset.
+7. **Share a support log if the issue persists.** Open **Diagnostics & Log** -> click **Save Support Log** (or run `UnLinked.exe --export-log`) to save a redacted report, then share it on Discord in `#community-methods`: https://discord.gg/6JSH88u2Rd.
+
 ## CLI usage
 
 ```bat
@@ -48,6 +62,9 @@ UnLinked.exe --status
 
 :: Analyze the latest OVRService log
 UnLinked.exe --diagnose
+
+:: Export a redacted support log for troubleshooting
+UnLinked.exe --export-log
 ```
 
 ## Building from source

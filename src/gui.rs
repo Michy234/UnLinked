@@ -569,12 +569,7 @@ impl UnLinkedApp {
 
     fn render_headset_strip(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let border_col = match self.status.as_ref().map(|s| &s.adb) {
-            Some(adb) if !adb.connected => {
-                match adb.error.as_deref() {
-                    None | Some("No headset connected over ADB.") => BORDER,
-                    Some(_) => WARN_AMBER,
-                }
-            }
+            Some(adb) if !adb.connected => WARN_AMBER,
             Some(adb) if adb.connected && !adb.supported => ERR_RED,
             Some(adb)
                 if adb.connected
@@ -624,9 +619,9 @@ impl UnLinkedApp {
                 let err_msg = adb.error.as_deref();
                 let (dot, title, body) = match err_msg {
                     None | Some("No headset connected over ADB.") => (
-                        TEXT_DIM,
-                        "No headset over ADB",
-                        "Optional: connect Quest 1 or Quest Pro via USB to check its boot image or install the timing module.",
+                        WARN_AMBER,
+                        "No headset detected over USB (ADB)",
+                        "Connect your Quest 1 or Quest Pro over USB with USB Debugging enabled so UnLinked can verify the retimed boot image and install the required headset timing module. Without the headset module active, selecting >72 Hz will bootloop Meta Horizon Link.",
                     ),
                     Some(msg) if msg.to_ascii_lowercase().contains("not authorized") => (
                         WARN_AMBER,
@@ -639,11 +634,11 @@ impl UnLinkedApp {
                         msg,
                     ),
                 };
-                if headset_header_row(ui, dot, title, TEXT_PRIMARY, refresh_label, can_refresh) {
+                if headset_header_row(ui, dot, title, WARN_TEXT, refresh_label, can_refresh) {
                     do_refresh = true;
                 }
                 ui.add_space(4.0);
-                ui.label(RichText::new(body).size(11.5).color(TEXT_DIM));
+                ui.label(RichText::new(body).size(11.5).color(TEXT_MUTED));
                 return;
             }
 
@@ -782,7 +777,7 @@ impl UnLinkedApp {
                                     OK_GREEN,
                                     "Meta Quest 1 - Retimed boot (90 / 104 Hz ready)",
                                     TEXT_PRIMARY,
-                                    "Timing module status unknown (grant shell root in Magisk to verify).",
+                                    "Timing module status unknown (enable adb root or grant shell root in Magisk to verify).",
                                 ),
                             };
                             if headset_header_row(
@@ -900,7 +895,7 @@ impl UnLinkedApp {
                             None => (
                                 OK_GREEN,
                                 TEXT_PRIMARY,
-                                "Timing module status unknown (grant shell root in Magisk to verify).",
+                                "Timing module status unknown (enable adb root or grant shell root in Magisk to verify).",
                             ),
                         };
                         if headset_header_row(
@@ -974,11 +969,25 @@ impl UnLinkedApp {
             if !res.logs.is_empty() {
                 ui.add_space(4.0);
                 for item in &res.logs {
-                    ui.label(
-                        RichText::new(format!("- {item}"))
-                            .size(11.0)
-                            .color(TEXT_MUTED),
-                    );
+                    let is_highlight = item.starts_with("IMPORTANT:")
+                        || item.starts_with("ACTION REQUIRED")
+                        || item.starts_with("Troubleshooting");
+                    let is_numbered = item
+                        .as_bytes()
+                        .first()
+                        .is_some_and(|b| b.is_ascii_digit())
+                        && item.get(1..3) == Some(". ");
+                    let text = if is_highlight || is_numbered {
+                        item.clone()
+                    } else {
+                        format!("- {item}")
+                    };
+                    let rich = if is_highlight {
+                        RichText::new(text).size(11.0).strong().color(WARN_TEXT)
+                    } else {
+                        RichText::new(text).size(11.0).color(TEXT_MUTED)
+                    };
+                    ui.label(rich);
                 }
             }
         });
@@ -1038,6 +1047,14 @@ impl UnLinkedApp {
                 ui.label(RichText::new(summary).size(11.0).color(col));
             }
 
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Link bootlooping or won't launch? Click 'Link won't launch? Repair' (bottom-right). Usually the Magisk timing module (q1_link_104hz / qpro_link_oc) is missing, disabled, or pending a headset reboot. Use 'Save Support Log' to share logs.",
+                )
+                .size(10.5)
+                .color(TEXT_DIM),
+            );
             ui.add_space(6.0);
             egui::Frame::new()
                 .fill(CONSOLE_BG)

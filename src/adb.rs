@@ -9,7 +9,23 @@ use std::time::{Duration, Instant};
 
 use crate::capnp::{build_magisk_module_zip, extend_xrs_hmdconfig};
 use crate::config::{supported_headset_info, unsupported_headset_name, Q1_MODULE_ZIP};
+use crate::logger;
 use crate::win32::{random_hex_token, CREATE_NO_WINDOW};
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Default)]
+pub enum RootMethod {
+    #[default]
+    None,
+    AdbRoot,
+    Su,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AdbRootOutcome {
+    AlreadyRoot,
+    RestartingAsRoot,
+    Denied,
+}
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct AdbStatus {
@@ -34,6 +50,8 @@ pub struct AdbStatus {
     pub oc_module: Option<String>,
     pub cac_mode: String,
     pub root_available: bool,
+    pub root_method: RootMethod,
+    pub magisk_path: Option<String>,
     pub error: Option<String>,
 }
 
@@ -57,6 +75,93 @@ pub fn classify_q1_timing_state(xrs_size: Option<u64>, su_mod_status: &str) -> (
             _ => (None, false),
         }
     }
+}
+
+fn parse_adb_root_response(rc: i32, output: &str) -> AdbRootOutcome {
+    let lower = output.to_ascii_lowercase();
+    if lower.contains("already running as root") {
+        AdbRootOutcome::AlreadyRoot
+    } else if lower.contains("cannot run as root")
+        || lower.contains("production builds")
+        || lower.contains("not allowed")
+        || lower.contains("disabled")
+    {
+        AdbRootOutcome::Denied
+    } else if rc == 0 {
+        AdbRootOutcome::RestartingAsRoot
+    } else {
+        AdbRootOutcome::Denied
+    }
+}
+
+fn ensure_adb_root(adb: &Path, serial: &str, already_uid_zero: bool) -> bool {
+    if already_uid_zero {
+        return true;
+    }
+    let (rc, out) = match run_adb(adb, &["root"], Some(serial), 6) {
+        Ok(v) => v,
+        Err(e) => {
+            logger::log_event("ADB", &format!("adb root failed for {serial}: {e}"));
+            return false;
+        }
+    };
+    let outcome = parse_adb_root_response(rc, &out);
+    logger::log_event(
+        "ADB",
+        &format!("adb root ({serial}) rc={rc} outcome={outcome:?} out={out}"),
+    );
+    match outcome {
+        AdbRootOutcome::AlreadyRoot => true,
+        AdbRootOutcome::Denied => false,
+        AdbRootOutcome::RestartingAsRoot => {
+            for _ in 0..15 {
+                thread::sleep(Duration::from_millis(300));
+                if let Ok((0, id_out)) = run_adb(adb, &["shell", "id -u"], Some(serial), 2) {
+                    if id_out.trim() == "0" {
+                        logger::log_event("ADB", &format!("adbd reconnected as uid=0 on {serial}"));
+                        return true;
+                    }
+                }
+            }
+            logger::log_event(
+                "ADB",
+                &format!("Timed out waiting for adbd uid=0 reconnect on {serial}"),
+            );
+            false
+        }
+    }
+}
+
+fn wrap_su_command(script: &str) -> String {
+    let escaped = script.replace('\'', "'\\''");
+    format!("su -c '{escaped}'")
+}
+
+fn run_root_shell(
+    adb: &Path,
+    serial: &str,
+    method: RootMethod,
+    script: &str,
+    timeout_secs: u64,
+) -> Result<(i32, String), String> {
+    match method {
+        RootMethod::AdbRoot => run_adb(adb, &["shell", script], Some(serial), timeout_secs),
+        RootMethod::Su => run_adb(
+            adb,
+            &["shell", &wrap_su_command(script)],
+            Some(serial),
+            timeout_secs,
+        ),
+        RootMethod::None => Err(
+            "Root access is not available over ADB (neither adb root nor su succeeded).".to_string(),
+        ),
+    }
+}
+
+fn build_magisk_install_script(zip_path: &str) -> String {
+    format!(
+        "M=$(command -v magisk 2>/dev/null || ls /sbin/magisk /debug_ramdisk/magisk /system/bin/magisk /vendor/bin/magisk /data/adb/magisk/magisk /data/adb/magisk/magisk64 /data/adb/magisk/magisk32 2>/dev/null | head -n 1); if [ -z \"$M\" ]; then echo \"magisk binary not found\"; exit 127; fi; \"$M\" --install-module {zip_path}"
+    )
 }
 
 pub fn find_adb(explicit: Option<&str>) -> Option<PathBuf> {
@@ -381,6 +486,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
     let shell_cmd = concat!(
         "DEV=$(getprop ro.product.device); ",
         "echo DEV=$DEV; ",
+        "echo UID=$(id -u); ",
         "echo MODEL=$(getprop ro.product.model); ",
         "echo VERIFIED=$(getprop ro.boot.verifiedbootstate); ",
         "echo RATE=$(getprop debug.oculus.refreshRate); ",
@@ -423,6 +529,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
     }
 
     let mut dev_code = String::new();
+    let mut uid_str = String::new();
     let mut model = String::new();
     let mut verified_boot = String::new();
     let mut rate = String::new();
@@ -435,6 +542,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
     let mut display_info = String::new();
     let mut xrs_hmdconfig_size: Option<u64> = None;
     let mut mod_status = String::new();
+    let mut magisk_path: Option<String> = None;
     let mut qpoc = String::new();
     let mut qpro_mod = String::new();
 
@@ -443,6 +551,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
             let val = v.trim().to_string();
             match k.trim() {
                 "DEV" => dev_code = val.to_ascii_lowercase(),
+                "UID" => uid_str = val,
                 "MODEL" => model = val,
                 "VERIFIED" => verified_boot = val,
                 "RATE" => rate = val,
@@ -462,36 +571,61 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
         }
     }
 
-    // Phase 2: separate bounded root check so Magisk prompts or denied su never break detection.
-    let mut root_available = false;
-    if !su_path.is_empty() && (dev_code == "monterey" || dev_code == "seacliff") {
-        let su_cmd = if dev_code == "monterey" {
-            concat!(
+    // Phase 2: separate bounded root check (adb root first, su -c fallback) for Quest 1 / Quest Pro only.
+    let mut root_method = RootMethod::None;
+    if dev_code == "monterey" || dev_code == "seacliff" {
+        if uid_str == "0" || ensure_adb_root(&adb, &serial, false) {
+            root_method = RootMethod::AdbRoot;
+        } else if !su_path.is_empty() {
+            let su_probe = concat!(
                 "if command -v timeout >/dev/null 2>&1; then ",
-                "timeout 2 su -c 'echo SU_OK=1; if [ -f /data/adb/modules_update/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ]; then echo MOD=PENDING; elif [ -f /data/adb/modules/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ] && [ ! -f /data/adb/modules/q1_link_104hz/disable ]; then echo MOD=YES; else echo MOD=NO; fi' 2>/dev/null; ",
+                "timeout 2 su -c 'echo SU_OK=1' 2>/dev/null; ",
                 "else ",
-                "su -c 'echo SU_OK=1; if [ -f /data/adb/modules_update/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ]; then echo MOD=PENDING; elif [ -f /data/adb/modules/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ] && [ ! -f /data/adb/modules/q1_link_104hz/disable ]; then echo MOD=YES; else echo MOD=NO; fi' 2>/dev/null; ",
+                "su -c 'echo SU_OK=1' 2>/dev/null; ",
                 "fi"
-            )
-        } else {
-            concat!(
-                "if command -v timeout >/dev/null 2>&1; then ",
-                "timeout 2 su -c 'echo SU_OK=1; if [ -f /data/adb/modules_update/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ]; then echo QPRO_MOD=PENDING; elif [ -f /data/adb/modules/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ] && [ ! -f /data/adb/modules/qpro_link_oc/disable ]; then echo QPRO_MOD=YES; else echo QPRO_MOD=NO; fi' 2>/dev/null; ",
-                "else ",
-                "su -c 'echo SU_OK=1; if [ -f /data/adb/modules_update/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ]; then echo QPRO_MOD=PENDING; elif [ -f /data/adb/modules/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ] && [ ! -f /data/adb/modules/qpro_link_oc/disable ]; then echo QPRO_MOD=YES; else echo QPRO_MOD=NO; fi' 2>/dev/null; ",
-                "fi"
-            )
-        };
+            );
+            if let Ok((0, su_out)) = run_adb(&adb, &["shell", su_probe], Some(&serial), 3) {
+                if su_out.lines().any(|l| l.trim() == "SU_OK=1") {
+                    root_method = RootMethod::Su;
+                }
+            }
+        }
 
-        if let Ok((0, su_out)) = run_adb(&adb, &["shell", su_cmd], Some(&serial), 3) {
-            if su_out.lines().any(|l| l.trim() == "SU_OK=1") {
-                root_available = true;
-                for line in su_out.lines() {
+        if root_method != RootMethod::None {
+            let mod_check_script = if dev_code == "monterey" {
+                concat!(
+                    "if [ -f /data/adb/modules_update/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ]; then echo MOD=PENDING; ",
+                    "elif [ -f /data/adb/modules/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ] && [ ! -f /data/adb/modules/q1_link_104hz/disable ]; then echo MOD=YES; ",
+                    "else echo MOD=NO; fi; ",
+                    "echo XRS_SIZE=$(stat -c %s /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null || wc -c < /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null); ",
+                    "echo MAGISK=$(command -v magisk 2>/dev/null || ls /sbin/magisk /debug_ramdisk/magisk /system/bin/magisk /vendor/bin/magisk /data/adb/magisk/magisk /data/adb/magisk/magisk64 /data/adb/magisk/magisk32 2>/dev/null | head -n 1)"
+                )
+            } else {
+                concat!(
+                    "if [ -f /data/adb/modules_update/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ]; then echo QPRO_MOD=PENDING; ",
+                    "elif [ -f /data/adb/modules/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ] && [ ! -f /data/adb/modules/qpro_link_oc/disable ]; then echo QPRO_MOD=YES; ",
+                    "else echo QPRO_MOD=NO; fi; ",
+                    "echo XRS_SIZE=$(stat -c %s /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null || wc -c < /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null); ",
+                    "echo MAGISK=$(command -v magisk 2>/dev/null || ls /sbin/magisk /debug_ramdisk/magisk /system/bin/magisk /vendor/bin/magisk /data/adb/magisk/magisk /data/adb/magisk/magisk64 /data/adb/magisk/magisk32 2>/dev/null | head -n 1)"
+                )
+            };
+            if let Ok((_, mod_out)) = run_root_shell(&adb, &serial, root_method, mod_check_script, 4) {
+                for line in mod_out.lines() {
                     if let Some((k, v)) = line.split_once('=') {
                         let val = v.trim().to_string();
                         match k.trim() {
                             "MOD" => mod_status = val,
                             "QPRO_MOD" => qpro_mod = val,
+                            "XRS_SIZE" => {
+                                if let Ok(sz) = val.parse::<u64>() {
+                                    xrs_hmdconfig_size = Some(sz);
+                                }
+                            }
+                            "MAGISK" => {
+                                if !val.is_empty() {
+                                    magisk_path = Some(val);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -499,6 +633,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
             }
         }
     }
+    let root_available = root_method != RootMethod::None;
     let mut panel_max_fps = parse_max_fps_from_panel_and_display(&panel_info, &display_info, &drm_info);
     let oc_module = if dev_code == "seacliff" && (qpoc == "qp_refresh120" || qpoc == "qp_refresh165") {
         Some(qpoc)
@@ -561,6 +696,8 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
             oc_module,
             cac_mode,
             root_available,
+            root_method,
+            magisk_path,
             error: None,
         };
     }
@@ -601,6 +738,8 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
         oc_module: None,
         cac_mode,
         root_available,
+        root_method,
+        magisk_path,
         error: Some(unsupported_msg),
     }
 }
@@ -646,10 +785,10 @@ pub fn remove_headset_timing_module_if_connected(adb_override: Option<&str>) -> 
         Some("seacliff") => ("qpro_link_oc", "/data/adb/modules/qpro_link_oc"),
         _ => return None,
     };
-    let check_cmd = format!(
-        "su -c 'if [ -d {mod_path} ]; then rm -rf {mod_path} && echo REMOVED; fi'"
+    let rm_script = format!(
+        "if [ -d {mod_path} ] || [ -d /data/adb/modules_update/{mod_id} ]; then rm -rf {mod_path} /data/adb/modules_update/{mod_id} && echo REMOVED; fi"
     );
-    if let Ok((0, out)) = run_adb(&adb, &["shell", &check_cmd], Some(serial), 12) {
+    if let Ok((0, out)) = run_root_shell(&adb, serial, info.root_method, &rm_script, 12) {
         if out.contains("REMOVED") {
             return Some(format!(
                 "Removed Magisk timing module ({mod_id}) from {} [{serial}]. Reboot the headset to apply.",
@@ -694,12 +833,28 @@ pub fn deploy_q1_timing_module(adb_override: Option<&str>) -> Result<TimingDeplo
     }
 
     if info.root_available {
-        match run_adb(
-            &adb,
-            &["shell", "su -c 'magisk --install-module /sdcard/Download/q1_link_104hz.zip'"],
-            Some(serial),
-            20,
-        ) {
+        let install_script = build_magisk_install_script(dest);
+        let mut res = run_root_shell(&adb, serial, info.root_method, &install_script, 25);
+        logger::log_event(
+            "ADB",
+            &format!(
+                "q1_link_104hz install via {:?} ({serial}): {res:?}",
+                info.root_method
+            ),
+        );
+        if info.root_method == RootMethod::AdbRoot
+            && !matches!(&res, Ok((0, _)))
+        {
+            let fallback = run_root_shell(&adb, serial, RootMethod::Su, &install_script, 15);
+            logger::log_event(
+                "ADB",
+                &format!("q1_link_104hz install fallback via Su ({serial}): {fallback:?}"),
+            );
+            if matches!(&fallback, Ok((0, _))) {
+                res = fallback;
+            }
+        }
+        match res {
             Ok((0, _)) => {
                 return Ok(TimingDeployResult {
                     installed_automatically: true,
@@ -730,7 +885,7 @@ pub fn deploy_q1_timing_module(adb_override: Option<&str>) -> Result<TimingDeplo
     Ok(TimingDeployResult {
         installed_automatically: false,
         message: format!(
-            "ACTION REQUIRED ON HEADSET: Copied q1_link_104hz.zip to {dest} on Meta Quest 1 [{serial}], but shell root (su) was not available to install it automatically. Open Magisk -> Modules -> Install from storage -> select q1_link_104hz.zip -> Reboot. Selecting 90/104 Hz without it active will crash OVRServer and bootloop Meta Horizon Link."
+            "ACTION REQUIRED ON HEADSET: Copied q1_link_104hz.zip to {dest} on Meta Quest 1 [{serial}], but neither adb root nor su was available to install it automatically. Open Magisk -> Modules -> Install from storage -> select q1_link_104hz.zip -> Reboot. Selecting 90/104 Hz without it active will crash OVRServer and bootloop Meta Horizon Link."
         ),
     })
 }
@@ -748,7 +903,7 @@ pub fn deploy_qpro_timing_module(adb_override: Option<&str>) -> Result<TimingDep
         ));
     }
     if !info.root_available {
-        return Err("Root (su) is required on Meta Quest Pro to read xrs-hmdconfig.capnp.bin and install the Magisk timing module.".to_string());
+        return Err("Root access (adb root or su) is required on Meta Quest Pro to read xrs-hmdconfig.capnp.bin and install the Magisk timing module.".to_string());
     }
 
     let adb = PathBuf::from(info.adb_path.as_deref().unwrap_or("adb.exe"));
@@ -759,12 +914,15 @@ pub fn deploy_qpro_timing_module(adb_override: Option<&str>) -> Result<TimingDep
     let local_zip = env::temp_dir().join(format!("unlinked_qpro_link_oc_{tok}.zip"));
 
     let cp_cmd = format!(
-        "su -c 'cp /system/etc/xrs-hmdconfig.capnp.bin {device_tmp} && chmod 0644 {device_tmp}'"
+        "cp /system/etc/xrs-hmdconfig.capnp.bin {device_tmp} && chmod 0644 {device_tmp}"
     );
-    let (cp_rc, cp_out) = run_adb(&adb, &["shell", &cp_cmd], Some(serial), 15)?;
+    let (cp_rc, cp_out) = run_root_shell(&adb, serial, info.root_method, &cp_cmd, 15)?;
     if cp_rc != 0 {
         let _ = run_adb(&adb, &["shell", &format!("rm -f {device_tmp}")], Some(serial), 8);
-        return Err(format!("Failed to copy headset xrs-hmdconfig.capnp.bin via su: {cp_out}"));
+        return Err(format!(
+            "Failed to copy headset xrs-hmdconfig.capnp.bin via {:?}: {cp_out}",
+            info.root_method
+        ));
     }
 
     let pull_res = run_adb(
@@ -816,12 +974,26 @@ pub fn deploy_qpro_timing_module(adb_override: Option<&str>) -> Result<TimingDep
         return Err(format!("ADB push of qpro_link_oc.zip failed: {push_out}"));
     }
 
-    match run_adb(
-        &adb,
-        &["shell", "su -c 'magisk --install-module /sdcard/Download/qpro_link_oc.zip'"],
-        Some(serial),
-        20,
-    ) {
+    let install_script = build_magisk_install_script(dest);
+    let mut res = run_root_shell(&adb, serial, info.root_method, &install_script, 25);
+    logger::log_event(
+        "ADB",
+        &format!(
+            "qpro_link_oc install via {:?} ({serial}): {res:?}",
+            info.root_method
+        ),
+    );
+    if info.root_method == RootMethod::AdbRoot && !matches!(&res, Ok((0, _))) {
+        let fallback = run_root_shell(&adb, serial, RootMethod::Su, &install_script, 15);
+        logger::log_event(
+            "ADB",
+            &format!("qpro_link_oc install fallback via Su ({serial}): {fallback:?}"),
+        );
+        if matches!(&fallback, Ok((0, _))) {
+            res = fallback;
+        }
+    }
+    match res {
         Ok((0, _)) => Ok(TimingDeployResult {
             installed_automatically: true,
             message: format!(
@@ -918,5 +1090,39 @@ mod tests {
         assert_eq!(classify_q1_timing_state(None, "PENDING"), (Some(false), true));
         assert_eq!(classify_q1_timing_state(None, "NO"), (Some(false), false));
         assert_eq!(classify_q1_timing_state(None, ""), (None, false));
+    }
+
+    #[test]
+    fn parses_adb_root_outcomes() {
+        assert_eq!(
+            parse_adb_root_response(0, "adbd is already running as root"),
+            AdbRootOutcome::AlreadyRoot
+        );
+        assert_eq!(
+            parse_adb_root_response(0, "restarting adbd as root"),
+            AdbRootOutcome::RestartingAsRoot
+        );
+        assert_eq!(
+            parse_adb_root_response(0, "adbd cannot run as root in production builds"),
+            AdbRootOutcome::Denied
+        );
+        assert_eq!(
+            parse_adb_root_response(1, "adb root is disabled"),
+            AdbRootOutcome::Denied
+        );
+    }
+
+    #[test]
+    fn wraps_su_command_and_builds_magisk_install_script() {
+        assert_eq!(
+            wrap_su_command("echo 'hi' && id"),
+            "su -c 'echo '\\''hi'\\'' && id'"
+        );
+        let script = build_magisk_install_script("/sdcard/Download/q1_link_104hz.zip");
+        assert!(script.contains("/sbin/magisk"));
+        assert!(script.contains("/debug_ramdisk/magisk"));
+        assert!(script.contains("/data/adb/magisk/magisk "));
+        assert!(script.contains("/data/adb/magisk/magisk64"));
+        assert!(script.contains("--install-module /sdcard/Download/q1_link_104hz.zip"));
     }
 }

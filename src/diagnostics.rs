@@ -46,10 +46,18 @@ pub struct LogExcerpts {
     pub timing_abort_rates: Vec<u32>,
     pub timing_abort_file: String,
     pub crash_dumps: Vec<String>,
+    pub service_files_summary: Vec<String>,
+    pub service_raw_tails: Vec<(String, Vec<String>)>,
     pub service_excerpt: Vec<String>,
     pub service_excerpt_file: String,
     pub client_tail: Vec<String>,
     pub client_tail_file: String,
+}
+
+fn read_file_lossy(path: &PathBuf) -> Option<String> {
+    fs::read(path)
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 fn parse_kv_fields(line: &str) -> HashMap<String, String> {
@@ -277,7 +285,7 @@ fn scan_recent_timing_aborts(files: &[(PathBuf, SystemTime)], limit: usize) -> (
     let mut all_rates = Vec::new();
     let mut first_hit_name = String::new();
     for (cand, _) in files.iter().take(limit) {
-        if let Ok(txt) = fs::read_to_string(cand) {
+        if let Some(txt) = read_file_lossy(cand) {
             let rates = extract_timing_abort_rates(&txt);
             if !rates.is_empty() {
                 if first_hit_name.is_empty() {
@@ -304,35 +312,63 @@ pub fn collect_recent_service_and_client_excerpts() -> LogExcerpts {
     let (timing_abort_rates, timing_abort_file) = scan_recent_timing_aborts(&service_files, 5);
     let (_recent_cnt, crash_dumps) = collect_breakpad_dumps();
 
+    let service_files_summary: Vec<String> = service_files
+        .iter()
+        .take(6)
+        .map(|(p, mtime)| {
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Service.txt");
+            let size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+            let age_secs = SystemTime::now()
+                .duration_since(*mtime)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("{name} ({size} bytes, {age_secs}s ago)")
+        })
+        .collect();
+
+    let mut service_raw_tails = Vec::new();
     let mut service_excerpt = Vec::new();
     let mut service_excerpt_file = String::new();
     for (cand, _) in service_files.iter().take(5) {
-        if let Ok(txt) = fs::read_to_string(cand) {
+        if let Some(txt) = read_file_lossy(cand) {
             if txt.trim().is_empty() {
                 continue;
             }
-            service_excerpt_file = cand
+            let fname = cand
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("Service.txt")
                 .to_string();
-            let mut matched: Vec<String> = txt
-                .lines()
-                .filter(|line| {
-                    line.contains("{!ERROR!}")
-                        || line.contains("No timing info")
-                        || line.contains("FPSSettingsController")
-                        || line.contains("ScalabilityManager")
-                        || line.contains("Starting streaming session")
-                        || line.contains("restart_service")
-                        || line.contains("RemoteHeadset/RefreshRate")
-                        || line.contains("ActiveSession")
-                })
-                .map(|l| l.to_string())
-                .collect();
-            let start = matched.len().saturating_sub(60);
-            service_excerpt = matched.split_off(start);
-            break;
+            if service_raw_tails.len() < 2 {
+                let mut raw_lines: Vec<String> = txt.lines().map(|l| l.to_string()).collect();
+                let start = raw_lines.len().saturating_sub(35);
+                service_raw_tails.push((fname.clone(), raw_lines.split_off(start)));
+            }
+            if service_excerpt_file.is_empty() {
+                service_excerpt_file = fname;
+                let mut matched: Vec<String> = txt
+                    .lines()
+                    .filter(|line| {
+                        line.contains("{!ERROR!}")
+                            || line.contains("No timing info")
+                            || line.contains("FPSSettingsController")
+                            || line.contains("ScalabilityManager")
+                            || line.contains("Starting streaming session")
+                            || line.contains("restart_service")
+                            || line.contains("RemoteHeadset/RefreshRate")
+                            || line.contains("ActiveSession")
+                    })
+                    .map(|l| l.to_string())
+                    .collect();
+                let start = matched.len().saturating_sub(60);
+                service_excerpt = matched.split_off(start);
+            }
+            if service_raw_tails.len() >= 2 && !service_excerpt_file.is_empty() {
+                break;
+            }
         }
     }
 
@@ -340,7 +376,7 @@ pub fn collect_recent_service_and_client_excerpts() -> LogExcerpts {
     let mut client_tail = Vec::new();
     let mut client_tail_file = String::new();
     for (cand, _) in client_files.iter().take(5) {
-        if let Ok(txt) = fs::read_to_string(cand) {
+        if let Some(txt) = read_file_lossy(cand) {
             if txt.trim().is_empty() {
                 continue;
             }
@@ -360,6 +396,8 @@ pub fn collect_recent_service_and_client_excerpts() -> LogExcerpts {
         timing_abort_rates,
         timing_abort_file,
         crash_dumps,
+        service_files_summary,
+        service_raw_tails,
         service_excerpt,
         service_excerpt_file,
         client_tail,
@@ -404,7 +442,7 @@ pub fn diagnose_latest_log() -> DiagnoseReport {
 
     let mut chosen: Option<(PathBuf, String)> = None;
     for (cand, _) in files.iter().take(5) {
-        if let Ok(txt) = fs::read_to_string(cand) {
+        if let Some(txt) = read_file_lossy(cand) {
             if txt.contains("oculus_pc_xrs_stats_event") && txt.contains("num_completed_frames") {
                 chosen = Some((cand.clone(), txt));
                 break;
@@ -414,7 +452,7 @@ pub fn diagnose_latest_log() -> DiagnoseReport {
 
     if chosen.is_none() {
         for (cand, _) in &files {
-            if let Ok(txt) = fs::read_to_string(cand) {
+            if let Some(txt) = read_file_lossy(cand) {
                 if !txt.trim().is_empty() {
                     chosen = Some((cand.clone(), txt));
                     break;
@@ -425,7 +463,7 @@ pub fn diagnose_latest_log() -> DiagnoseReport {
 
     if chosen.is_none() {
         for (cand, _) in &files {
-            if let Ok(txt) = fs::read_to_string(cand) {
+            if let Some(txt) = read_file_lossy(cand) {
                 chosen = Some((cand.clone(), txt));
                 break;
             }
@@ -558,5 +596,21 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         assert_eq!(rates, vec![90, 104]);
         assert_eq!(fname, "Service_older.txt");
+    }
+
+    #[test]
+    fn reads_non_utf8_service_log_lossily_for_timing_aborts() {
+        let base = std::env::temp_dir().join(format!("unlinked_diag_utf8_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let bad_utf8 = base.join("Service_latin1.txt");
+        let mut bytes = b"ERR: propriet\xe8 non valida\n".to_vec();
+        bytes.extend_from_slice(b"ScalabilityManager.cpp:353 -- No timing info for 104\n");
+        fs::write(&bad_utf8, bytes).unwrap();
+        let files = vec![(bad_utf8, SystemTime::now())];
+        let (rates, fname) = scan_recent_timing_aborts(&files, 5);
+        let _ = fs::remove_dir_all(&base);
+        assert_eq!(rates, vec![104]);
+        assert_eq!(fname, "Service_latin1.txt");
     }
 }
