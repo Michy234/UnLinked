@@ -1508,7 +1508,7 @@ impl eframe::App for UnLinkedApp {
                             ui.horizontal(|ui| {
                                 if footer_link_button(
                                     ui,
-                                    "\u{2190} Switch headset",
+                                    "< Switch headset",
                                     !self.is_busy(),
                                     TEXT_MUTED,
                                     TEXT_PRIMARY,
@@ -1613,7 +1613,7 @@ fn mode_picker_card(
                     ui.label(RichText::new("Installed").size(10.5).strong().color(ACCENT_BLUE));
                 }
                 if !detected && !installed {
-                    ui.label(RichText::new("Select \u{2192}").size(11.0).color(TEXT_DIM));
+                    ui.label(RichText::new("Select >").size(11.0).color(TEXT_DIM));
                 }
             });
         });
