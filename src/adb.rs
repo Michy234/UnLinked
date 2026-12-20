@@ -8,7 +8,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::capnp::{build_magisk_module_zip, extend_xrs_hmdconfig};
-use crate::config::{supported_headset_info, unsupported_headset_name, Q1_MODULE_ZIP};
+use crate::config::{
+    supported_headset_info, unsupported_headset_name, Q1_MODULE_ZIP, Q3_MAX_HZ, Q3_MIN_HZ,
+    Q3_SCALING_THRESHOLD_HZ,
+};
 use crate::logger;
 use crate::win32::{random_hex_token, CREATE_NO_WINDOW};
 
@@ -41,6 +44,7 @@ pub struct AdbStatus {
     pub refresh_rate: String,
     pub all_refresh_rates: String,
     pub sf_refresh_rate: String,
+    pub force_display_scaling: String,
     pub verified_boot_state: String,
     pub panel_max_fps: Option<u32>,
     pub xrs_hmdconfig_size: Option<u64>,
@@ -415,8 +419,10 @@ fn parse_adb_devices_output(output: &str) -> Result<String, (Option<String>, Str
             let lower = line.to_ascii_lowercase();
             lower.contains("device:monterey")
                 || lower.contains("device:seacliff")
+                || lower.contains("device:eureka")
                 || lower.contains("product:vr_monterey")
                 || lower.contains("product:seacliff")
+                || lower.contains("product:eureka")
         });
         let serial = preferred
             .map(|(s, _)| s.clone())
@@ -493,6 +499,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
         "echo VERIFIED=$(getprop ro.boot.verifiedbootstate); ",
         "echo RATE=$(getprop debug.oculus.refreshRate); ",
         "echo ALLRATES=$(getprop debug.oculus.allRefreshRates); ",
+        "echo FSCALE=$(getprop debug.oculus.forceDisplayScaling); ",
         "echo SFRATE=$(getprop debug.sf.refresh_rate); ",
         "echo CAC=$(getprop ro.vros.composer.cac_mode); ",
         "echo SU=$(which su 2>/dev/null); ",
@@ -536,6 +543,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
     let mut verified_boot = String::new();
     let mut rate = String::new();
     let mut all_rates = String::new();
+    let mut force_display_scaling = String::new();
     let mut sf_rate = String::new();
     let mut cac_mode = String::new();
     let mut su_path = String::new();
@@ -558,6 +566,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
                 "VERIFIED" => verified_boot = val,
                 "RATE" => rate = val,
                 "ALLRATES" => all_rates = val,
+                "FSCALE" => force_display_scaling = val,
                 "SFRATE" => sf_rate = val,
                 "CAC" => cac_mode = val,
                 "SU" => su_path = val,
@@ -689,6 +698,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
             refresh_rate: rate,
             all_refresh_rates: all_rates,
             sf_refresh_rate: sf_rate,
+            force_display_scaling,
             verified_boot_state: verified_boot,
             panel_max_fps,
             xrs_hmdconfig_size,
@@ -715,7 +725,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
         });
     let code_label = if dev_code.is_empty() { "unknown" } else { &dev_code };
     let unsupported_msg = format!(
-        "Unsupported headset detected: {label} ({code_label}). UnLinked only supports Meta Quest 1 and Meta Quest Pro."
+        "Unsupported headset detected: {label} ({code_label}). UnLinked supports Meta Quest 1, Meta Quest Pro, and Meta Quest 3."
     );
 
     AdbStatus {
@@ -731,6 +741,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
         refresh_rate: rate,
         all_refresh_rates: all_rates,
         sf_refresh_rate: sf_rate,
+        force_display_scaling,
         verified_boot_state: verified_boot,
         panel_max_fps,
         xrs_hmdconfig_size,
@@ -756,7 +767,7 @@ pub fn enable_all_refresh_rates_adb(adb_override: Option<&str>) -> Result<String
     }
     if !info.supported {
         return Err(info.unsupported_reason.unwrap_or_else(|| {
-            "Unsupported headset connected. UnLinked only supports Meta Quest 1 and Meta Quest Pro.".to_string()
+            "Unsupported headset connected. UnLinked supports Meta Quest 1, Meta Quest Pro, and Meta Quest 3.".to_string()
         }));
     }
 
@@ -806,6 +817,73 @@ pub fn reboot_headset_adb(
         Err(format!(
             "Failed to reboot headset [{serial}] automatically ({out}). Reboot the headset manually before selecting >72 Hz."
         ))
+    }
+}
+
+pub fn apply_q3_refresh_props(adb_override: Option<&str>, hz: u32) -> Result<String, String> {
+    if !(Q3_MIN_HZ..=Q3_MAX_HZ).contains(&hz) {
+        return Err(format!(
+            "Refresh rate {hz} Hz is outside the supported Quest 3 range ({Q3_MIN_HZ}-{Q3_MAX_HZ} Hz)."
+        ));
+    }
+    let info = detect_adb_headset(adb_override);
+    if !info.connected {
+        return Err(format!(
+            "ADB skipped: {}",
+            info.error.unwrap_or_else(|| "no headset connected".to_string())
+        ));
+    }
+    if info.device_code.as_deref() != Some("eureka") {
+        return Err(format!(
+            "Connected device is {} ({}). Quest 3 display props only apply to Meta Quest 3 (eureka).",
+            info.device_name.as_deref().unwrap_or("unknown"),
+            info.device_code.as_deref().unwrap_or("unknown")
+        ));
+    }
+
+    let scaling = if hz > Q3_SCALING_THRESHOLD_HZ { 1 } else { 0 };
+    let adb = PathBuf::from(info.adb_path.as_deref().unwrap_or("adb.exe"));
+    let serial = info.serial.as_deref().unwrap_or("");
+    let cmd = format!(
+        "setprop debug.oculus.allRefreshRates 1 && setprop debug.oculus.refreshRate {hz} && setprop debug.oculus.forceDisplayScaling {scaling}"
+    );
+    let (rc, out) = run_adb(&adb, &["shell", &cmd], Some(serial), 10)?;
+    if rc != 0 {
+        return Err(format!("Failed to apply Quest 3 ADB props on {serial}: {out}"));
+    }
+    let res_label = if scaling == 1 {
+        "scaled 3104x1664"
+    } else {
+        "native 4128x2208"
+    };
+    Ok(format!(
+        "Quest 3 [{serial}] props set: refreshRate={hz}, allRefreshRates=1, forceDisplayScaling={scaling} ({res_label})."
+    ))
+}
+
+pub fn clear_q3_refresh_props(adb_override: Option<&str>) -> Option<String> {
+    let info = detect_adb_headset(adb_override);
+    if !info.connected || info.device_code.as_deref() != Some("eureka") {
+        return None;
+    }
+    let adb = PathBuf::from(info.adb_path.as_deref()?);
+    let serial = info.serial.as_deref()?;
+    let (rc, _) = run_adb(
+        &adb,
+        &[
+            "shell",
+            "setprop debug.oculus.forceDisplayScaling 0 && setprop debug.oculus.refreshRate \"\"",
+        ],
+        Some(serial),
+        10,
+    )
+    .ok()?;
+    if rc == 0 {
+        Some(format!(
+            "Reset Quest 3 [{serial}] debug.oculus.refreshRate and forceDisplayScaling=0."
+        ))
+    } else {
+        None
     }
 }
 
@@ -1081,6 +1159,11 @@ mod tests {
             PHONE123 device product:pixel model:Pixel device:sailfish transport_id:1\n\
             1PASH9BGQ59212 device product:vr_monterey model:Quest device:monterey transport_id:2\n";
         assert_eq!(parse_adb_devices_output(multi).unwrap(), "1PASH9BGQ59212");
+
+        let q3_multi = "List of devices attached\n\
+            PHONE123 device product:pixel model:Pixel device:sailfish transport_id:1\n\
+            2G0YC1ZF912345 device product:eureka model:Quest_3 device:eureka transport_id:3\n";
+        assert_eq!(parse_adb_devices_output(q3_multi).unwrap(), "2G0YC1ZF912345");
 
         let unauth = "List of devices attached\n1PASH9BGQ59212 unauthorized transport_id:2\n";
         let err = parse_adb_devices_output(unauth).unwrap_err();

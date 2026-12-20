@@ -21,7 +21,7 @@ pub const HTML_CSS_COMMENTS: &[&str] = &[
     "/* #m flashing9000 */",
 ];
 
-pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI Hook (managed by UnLinked)
+pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI Hook (managed by UnLinked)
 (function () {
   if (typeof window === "undefined" || window.__metaLinkHzHookLoaded) return;
   window.__metaLinkHzHookLoaded = true;
@@ -41,7 +41,16 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
   var regKey = "HKCU\\Software\\Oculus\\RemoteHeadset";
   var sysRegExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
   var regExe = fs.existsSync(sysRegExe) ? sysRegExe : "reg.exe";
+
+  var DEFAULT_Q1_RATES = [72, 90, 104];
+  var DEFAULT_Q3_RATES = [144, 165, 200, 207, 240];
+  var SCALING_THRESHOLD_HZ = 207;
+  var MIN_HZ = 60;
+  var MAX_HZ = 240;
+
   var lastPayloadLog = "";
+  var knownQ3Ids = {};
+  var lastQ3Id = null;
 
   function logHook(msg) {
     try {
@@ -58,13 +67,22 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
     } catch (e) {}
   }
 
-  logHook("hook loaded (regExe=" + regExe + ")");
+  logHook("hook loaded v4 (universal q1/qpro/q3, regExe=" + regExe + ")");
 
   function readConfig() {
     try {
-      return JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+      var cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+      if (!cfg || typeof cfg !== "object") cfg = {};
+      if (!Array.isArray(cfg.extraRates)) cfg.extraRates = DEFAULT_Q1_RATES.slice();
+      if (!Array.isArray(cfg.q3ExtraRates)) cfg.q3ExtraRates = DEFAULT_Q3_RATES.slice();
+      return cfg;
     } catch (e) {
-      return { extraRates: [90, 104], activeHz: null };
+      return {
+        extraRates: DEFAULT_Q1_RATES.slice(),
+        q3ExtraRates: DEFAULT_Q3_RATES.slice(),
+        activeHz: null,
+        customHz: null,
+      };
     }
   }
 
@@ -89,14 +107,30 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
     return cfg && typeof cfg.activeHz === "number" ? cfg.activeHz : null;
   }
 
+  function isLikelyQ3(hid, arr) {
+    if (knownQ3Ids[hid]) return true;
+    if (Array.isArray(arr) && arr.some(function (v) { return Number(v) >= 120; })) {
+      knownQ3Ids[hid] = true;
+      lastQ3Id = hid;
+      return true;
+    }
+    return false;
+  }
+
+  function scalingForHz(hz) {
+    return hz > SCALING_THRESHOLD_HZ ? 1 : 0;
+  }
+
   window._h = function (payload) {
     try {
       if (!payload || typeof payload !== "object") return payload;
       var cfg = readConfig();
       var regHz = readRegHz(cfg);
-      var extras = Array.isArray(cfg.extraRates) ? cfg.extraRates.slice() : [];
-      if (typeof regHz === "number" && regHz >= 60 && regHz <= 180) {
-        extras.push(regHz);
+      var q1Extras = Array.isArray(cfg.extraRates) ? cfg.extraRates.slice() : DEFAULT_Q1_RATES.slice();
+      var q3Extras = Array.isArray(cfg.q3ExtraRates) ? cfg.q3ExtraRates.slice() : DEFAULT_Q3_RATES.slice();
+      var customHz = typeof cfg.customHz === "number" ? Math.round(cfg.customHz) : null;
+      if (customHz && customHz >= MIN_HZ && customHz <= MAX_HZ && q3Extras.indexOf(customHz) === -1) {
+        q3Extras.push(customHz);
       }
 
       if (payload.availableValues && typeof payload.availableValues === "object") {
@@ -104,10 +138,15 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
           var arr = Array.isArray(payload.availableValues[hid])
             ? payload.availableValues[hid].slice()
             : [72];
+          var isQ3 = isLikelyQ3(hid, arr);
           var seen = {};
+          var extras = isQ3 ? q3Extras.slice() : q1Extras.slice();
+          if (typeof regHz === "number" && regHz >= MIN_HZ && regHz <= MAX_HZ) {
+            if (isQ3 || regHz <= 180) extras.push(regHz);
+          }
           arr.concat(extras).forEach(function (v) {
             var n = Number(v);
-            if (Number.isFinite(n) && n >= 60 && n <= 180) {
+            if (Number.isFinite(n) && n >= MIN_HZ && n <= MAX_HZ) {
               seen[Math.round(n)] = true;
             }
           });
@@ -117,9 +156,13 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
         });
       }
 
-      if (typeof regHz === "number" && regHz >= 60 && regHz <= 180 && payload.settings && typeof payload.settings === "object") {
+      if (typeof regHz === "number" && regHz >= MIN_HZ && regHz <= MAX_HZ && payload.settings && typeof payload.settings === "object") {
         Object.keys(payload.settings).forEach(function (hid) {
-          payload.settings[hid] = regHz;
+          var avail = payload.availableValues && payload.availableValues[hid];
+          var isQ3 = isLikelyQ3(hid, avail);
+          if (isQ3 || regHz <= 180) {
+            payload.settings[hid] = regHz;
+          }
         });
       }
 
@@ -127,6 +170,7 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
         availableValues: payload.availableValues || null,
         settings: payload.settings || null,
         regHz: regHz,
+        customHz: customHz,
       });
       if (sig !== lastPayloadLog) {
         lastPayloadLog = sig;
@@ -144,22 +188,26 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
         logHook("adb sync skipped (no valid adbPath in config)");
         return;
       }
-      var cmd = "setprop debug.oculus.allRefreshRates 1; setprop debug.oculus.refreshRate " + hz +
-        "; settings put system peak_refresh_rate " + hz +
-        "; settings put system min_refresh_rate " + hz;
-      if (cfg.headsetFamily === "quest1") {
-        cmd = "setprop debug.oculus.allRefreshRates 1; setprop debug.oculus.refreshRate " + hz +
-          "; setprop debug.sf.refresh_rate " + hz +
-          "; settings put system peak_refresh_rate " + hz +
-          "; settings put system min_refresh_rate " + hz +
-          "; settings put global peak_refresh_rate " + hz +
-          "; settings put global min_refresh_rate " + hz;
-      }
-      cp.execFile(cfg.adbPath, ["shell", cmd], { windowsHide: true, timeout: 4000 }, function (err, _stdout, stderr) {
+      var scaling = scalingForHz(hz);
+      var cmd =
+        "DEV=$(getprop ro.product.device); " +
+        "setprop debug.oculus.allRefreshRates 1; " +
+        "setprop debug.oculus.refreshRate " + hz + "; " +
+        "if [ \"$DEV\" = \"eureka\" ]; then " +
+        "setprop debug.oculus.forceDisplayScaling " + scaling + "; " +
+        "else " +
+        "setprop debug.sf.refresh_rate " + hz + "; " +
+        "settings put global peak_refresh_rate " + hz + "; " +
+        "settings put global min_refresh_rate " + hz + "; " +
+        "fi; " +
+        "settings put system peak_refresh_rate " + hz + "; " +
+        "settings put system min_refresh_rate " + hz;
+
+      cp.execFile(cfg.adbPath, ["shell", cmd], { windowsHide: true, timeout: 4500 }, function (err, _stdout, stderr) {
         if (err) {
-          logHook("adb sync failed for " + hz + "Hz: " + (err.message || err) + (stderr ? " | " + String(stderr).trim() : ""));
+          logHook("adb sync failed for " + hz + "Hz (scaling=" + scaling + "): " + (err.message || err) + (stderr ? " | " + String(stderr).trim() : ""));
         } else {
-          logHook("adb sync ok for " + hz + "Hz");
+          logHook("adb sync ok for " + hz + "Hz (forceDisplayScaling=" + scaling + " for eureka)");
         }
       });
     } catch (e) {
@@ -167,14 +215,15 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
     }
   }
 
-  window._s = async function (fps, _headsetId, resWidth) {
+  window._s = async function (fps, headsetId, resWidth) {
     try {
       var hz = Math.round(Number(fps));
-      if (!Number.isFinite(hz) || hz < 60 || hz > 180) {
+      if (!Number.isFinite(hz) || hz < MIN_HZ || hz > MAX_HZ) {
         logHook("_s ignored invalid fps=" + String(fps));
         return;
       }
-      logHook("_s requested hz=" + hz + (resWidth !== undefined ? " resWidth=" + resWidth : ""));
+      var scaling = scalingForHz(hz);
+      logHook("_s requested hz=" + hz + " scaling=" + scaling + (headsetId ? " hid=" + headsetId : "") + (resWidth !== undefined ? " resWidth=" + resWidth : ""));
       var cfg = readConfig();
       if (hz === 72) {
         try {
@@ -195,20 +244,218 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
         );
         logHook("reg add RefreshRate=" + hz + " ok");
         cfg.activeHz = hz;
-        var arr = Array.isArray(cfg.extraRates) ? cfg.extraRates : [];
-        if (arr.indexOf(hz) === -1) {
-          arr.push(hz);
-          cfg.extraRates = arr.sort(function (a, b) { return a - b; });
+        if (hz > 104 && cfg.headsetFamily === "quest3") {
+          var q3Arr = Array.isArray(cfg.q3ExtraRates) ? cfg.q3ExtraRates : DEFAULT_Q3_RATES.slice();
+          if (DEFAULT_Q3_RATES.indexOf(hz) === -1) {
+            cfg.customHz = hz;
+          }
+          if (q3Arr.indexOf(hz) === -1) {
+            q3Arr.push(hz);
+            cfg.q3ExtraRates = q3Arr.sort(function (a, b) { return a - b; });
+          }
         }
       }
       writeConfig(cfg);
       syncHeadsetAdb(cfg, hz);
+      updateCustomBoxStatus();
     } catch (e) {
       logHook("_s error: " + (e && e.message ? e.message : e));
     }
   };
+
+  function updateCustomBoxStatus() {
+    try {
+      var input = document.getElementById("q3-custom-hz-input");
+      var badge = document.getElementById("q3-custom-hz-badge");
+      if (!input) return;
+      var hz = Math.round(Number(input.value));
+      var valid = Number.isFinite(hz) && hz >= MIN_HZ && hz <= MAX_HZ;
+      input.style.borderColor = valid ? "rgba(255,255,255,0.22)" : "#ff6b6b";
+      if (badge) {
+        if (valid && hz > SCALING_THRESHOLD_HZ) {
+          badge.textContent = "Scaled";
+          badge.style.display = "inline";
+        } else {
+          badge.style.display = "none";
+        }
+      }
+    } catch (e) {}
+  }
+
+  function injectCustomHzWidget() {
+    try {
+      var optionsDiv = document.querySelector(".graphics-preferences__modal-refresh-rate-options");
+      if (!optionsDiv) return;
+      if (document.getElementById("q3-custom-hz-box")) return;
+
+      var has120Plus = false;
+      var radios = optionsDiv.querySelectorAll('input[type="radio"]');
+      for (var i = 0; i < radios.length; i++) {
+        if (Number(radios[i].value) >= 120) {
+          has120Plus = true;
+          break;
+        }
+      }
+      if (!has120Plus) return;
+
+      if (!document.getElementById("q3-custom-hz-style")) {
+        var st = document.createElement("style");
+        st.id = "q3-custom-hz-style";
+        st.textContent =
+          "#q3-custom-hz-input::-webkit-outer-spin-button," +
+          "#q3-custom-hz-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0;}" +
+          "#q3-custom-hz-input:focus{border-color:rgba(255,255,255,0.55)!important;}" +
+          "#q3-custom-hz-apply:hover{filter:brightness(1.12);}" +
+          "#q3-custom-hz-apply:active{filter:brightness(0.95);}";
+        document.head.appendChild(st);
+      }
+
+      var refLabel =
+        document.querySelector(".graphics-preferences__modal-graphics-performance-slider-label") ||
+        document.querySelector(".graphics-preferences__modal-graphics-performance-label") ||
+        document.querySelector(".graphics-preferences__modal-refresh-rate-label");
+      var refCs = refLabel ? window.getComputedStyle(refLabel) : null;
+
+      var refBtn = document.querySelector(".graphics-preferences__modal-buttons button");
+      var refBtnCs = refBtn ? window.getComputedStyle(refBtn) : null;
+
+      var cfg = readConfig();
+      var regHz = readRegHz(cfg);
+      var initialHz = (typeof cfg.customHz === "number" ? cfg.customHz : (typeof regHz === "number" && regHz > 120 ? regHz : 207));
+
+      var box = document.createElement("div");
+      box.id = "q3-custom-hz-box";
+      box.style.cssText =
+        "display:flex;align-items:center;justify-content:space-between;" +
+        "margin:14px 0 6px 0;padding:0;background:transparent;border:none;" +
+        "font-family:" + (refCs ? refCs.fontFamily : "inherit") + ";";
+
+      var label = document.createElement("span");
+      label.textContent = "Custom Hz";
+      label.style.cssText =
+        "font-size:" + (refCs ? refCs.fontSize : "14px") + ";" +
+        "font-weight:" + (refCs ? refCs.fontWeight : "400") + ";" +
+        "color:" + (refCs ? refCs.color : "rgba(255,255,255,0.85)") + ";";
+
+      var controls = document.createElement("div");
+      controls.style.cssText = "display:flex;align-items:center;gap:8px;";
+
+      var badge = document.createElement("span");
+      badge.id = "q3-custom-hz-badge";
+      badge.style.cssText =
+        "display:none;font-size:12px;opacity:0.7;" +
+        "color:" + (refCs ? refCs.color : "rgba(255,255,255,0.7)") + ";";
+      badge.textContent = "Scaled";
+
+      var input = document.createElement("input");
+      input.id = "q3-custom-hz-input";
+      input.type = "number";
+      input.min = String(MIN_HZ);
+      input.max = String(MAX_HZ);
+      input.step = "1";
+      input.value = String(initialHz);
+      input.title = MIN_HZ + "–" + MAX_HZ + " Hz";
+      input.style.cssText =
+        "width:58px;height:28px;padding:0 8px;box-sizing:border-box;" +
+        "border-radius:" + (refBtnCs ? refBtnCs.borderRadius : "4px") + ";" +
+        "border:1px solid rgba(255,255,255,0.22);" +
+        "background:rgba(0,0,0,0.2);color:" + (refCs ? refCs.color : "#fff") + ";" +
+        "font-family:inherit;font-size:13px;text-align:center;outline:none;";
+
+      var btn = document.createElement("button");
+      btn.id = "q3-custom-hz-apply";
+      btn.type = "button";
+      btn.textContent = "Apply";
+      btn.style.cssText =
+        "height:28px;padding:0 12px;box-sizing:border-box;cursor:pointer;" +
+        "border-radius:" + (refBtnCs ? refBtnCs.borderRadius : "4px") + ";" +
+        "border:" + (refBtnCs && refBtnCs.borderWidth !== "0px" ? refBtnCs.border : "1px solid rgba(255,255,255,0.22)") + ";" +
+        "background:" + (refBtnCs ? refBtnCs.backgroundColor : "rgba(255,255,255,0.14)") + ";" +
+        "color:" + (refBtnCs ? refBtnCs.color : "#fff") + ";" +
+        "font-family:" + (refBtnCs ? refBtnCs.fontFamily : "inherit") + ";" +
+        "font-size:13px;font-weight:500;line-height:26px;";
+
+      input.addEventListener("input", updateCustomBoxStatus);
+      input.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          btn.click();
+        }
+      });
+
+      btn.addEventListener("click", async function (ev) {
+        try {
+          ev.preventDefault();
+          ev.stopPropagation();
+          var hz = Math.round(Number(input.value));
+          if (!Number.isFinite(hz) || hz < MIN_HZ || hz > MAX_HZ) {
+            input.style.borderColor = "#ff6b6b";
+            return;
+          }
+          btn.disabled = true;
+          await window._s(hz, lastQ3Id);
+          btn.textContent = "✓";
+          setTimeout(function () {
+            try { btn.textContent = "Apply"; } catch (e) {}
+          }, 1400);
+        } catch (err) {
+          input.style.borderColor = "#ff6b6b";
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      optionsDiv.addEventListener("change", function (ev) {
+        try {
+          var t = ev && ev.target;
+          if (t && t.type === "radio") {
+            var val = Math.round(Number(t.value));
+            if (Number.isFinite(val) && val >= MIN_HZ && val <= MAX_HZ) {
+              input.value = String(val);
+              updateCustomBoxStatus();
+            }
+          }
+        } catch (e) {}
+      });
+
+      controls.appendChild(badge);
+      controls.appendChild(input);
+      controls.appendChild(btn);
+      box.appendChild(label);
+      box.appendChild(controls);
+
+      if (optionsDiv.parentNode) {
+        optionsDiv.parentNode.insertBefore(box, optionsDiv.nextSibling);
+      }
+      updateCustomBoxStatus();
+      logHook("injected native-styled Custom Hz row (initial=" + initialHz + ")");
+    } catch (e) {
+      logHook("injectCustomHzWidget error: " + (e && e.message ? e.message : e));
+    }
+  }
+
+  try {
+    var obs = new MutationObserver(function () {
+      injectCustomHzWidget();
+    });
+    var attach = function () {
+      if (document.body) {
+        obs.observe(document.body, { childList: true, subtree: true });
+        injectCustomHzWidget();
+      } else {
+        setTimeout(attach, 250);
+      }
+    };
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", attach);
+    } else {
+      attach();
+    }
+  } catch (e) {
+    logHook("MutationObserver error: " + (e && e.message ? e.message : e));
+  }
 })();
-"#;
+"##;
 
 pub struct JsPatchSpec {
     pub id: &'static str,
@@ -284,6 +531,10 @@ pub const ASAR_JS_PATCHES: &[JsPatchSpec] = &[
 pub struct UiHookConfig {
     #[serde(rename = "extraRates")]
     pub extra_rates: Vec<u32>,
+    #[serde(rename = "q3ExtraRates", default)]
+    pub q3_extra_rates: Vec<u32>,
+    #[serde(rename = "customHz", default)]
+    pub custom_hz: Option<u32>,
     #[serde(rename = "activeHz")]
     pub active_hz: Option<u32>,
     #[serde(rename = "headsetFamily", default)]
@@ -331,7 +582,9 @@ pub fn get_ui_hook_paths() -> (PathBuf, PathBuf) {
 pub fn read_ui_hook_config() -> UiHookConfig {
     let (hook_js, cfg_path) = get_ui_hook_paths();
     let mut cfg = UiHookConfig {
-        extra_rates: vec![90, 104],
+        extra_rates: vec![72, 90, 104],
+        q3_extra_rates: vec![144, 165, 200, 207, 240],
+        custom_hz: None,
         active_hz: None,
         headset_family: None,
         adb_path: None,
@@ -347,6 +600,13 @@ pub fn read_ui_hook_config() -> UiHookConfig {
                     .filter_map(|x| x.as_u64().map(|n| n as u32))
                     .collect();
             }
+            if let Some(arr) = val.get("q3ExtraRates").and_then(|v| v.as_array()) {
+                cfg.q3_extra_rates = arr
+                    .iter()
+                    .filter_map(|x| x.as_u64().map(|n| n as u32))
+                    .collect();
+            }
+            cfg.custom_hz = val.get("customHz").and_then(|v| v.as_u64()).map(|n| n as u32);
             cfg.active_hz = val.get("activeHz").and_then(|v| v.as_u64()).map(|n| n as u32);
             cfg.headset_family = val
                 .get("headsetFamily")
@@ -361,8 +621,10 @@ pub fn read_ui_hook_config() -> UiHookConfig {
     cfg
 }
 
-pub fn write_ui_hook_files(
+pub fn write_ui_hook_files_full(
     extra_rates: &[u32],
+    q3_extra_rates: &[u32],
+    custom_hz: Option<u32>,
     active_hz: Option<u32>,
     headset_family: Option<&str>,
     adb_path: Option<&str>,
@@ -373,18 +635,28 @@ pub fn write_ui_hook_files(
         .copied()
         .filter(|&r| (60..=180).contains(&r))
         .collect();
-    if let Some(hz) = active_hz {
-        if (60..=180).contains(&hz) && !clean.contains(&hz) {
-            clean.push(hz);
-        }
-    }
     clean.sort_unstable();
     clean.dedup();
+
+    let mut clean_q3: Vec<u32> = q3_extra_rates
+        .iter()
+        .copied()
+        .filter(|&r| (60..=240).contains(&r))
+        .collect();
+    if let Some(hz) = custom_hz {
+        if (60..=240).contains(&hz) && !clean_q3.contains(&hz) {
+            clean_q3.push(hz);
+        }
+    }
+    clean_q3.sort_unstable();
+    clean_q3.dedup();
 
     fs::write(&hook_js, HOOK_JS_SOURCE)
         .map_err(|e| format!("Failed to write {}: {e}", hook_js.display()))?;
     let json_val = serde_json::json!({
         "extraRates": clean,
+        "q3ExtraRates": clean_q3,
+        "customHz": custom_hz,
         "activeHz": active_hz,
         "headsetFamily": headset_family,
         "adbPath": adb_path,
@@ -407,6 +679,8 @@ pub fn clear_ui_hook_active_hz() -> Result<bool, String> {
     }
     let json_val = serde_json::json!({
         "extraRates": cfg.extra_rates,
+        "q3ExtraRates": cfg.q3_extra_rates,
+        "customHz": cfg.custom_hz,
         "activeHz": Value::Null,
         "headsetFamily": cfg.headset_family,
         "adbPath": cfg.adb_path,
@@ -998,5 +1272,26 @@ mod tests {
         for &old_b in spec.old_variants {
             assert_eq!(old_b.len(), 418);
         }
+    }
+
+    #[test]
+    fn hook_js_supports_q3_presets_and_scaling() {
+        assert!(HOOK_JS_SOURCE.contains("[144, 165, 200, 207, 240]"));
+        assert!(HOOK_JS_SOURCE.contains("SCALING_THRESHOLD_HZ = 207"));
+        assert!(HOOK_JS_SOURCE.contains("forceDisplayScaling"));
+        assert!(HOOK_JS_SOURCE.contains("q3-custom-hz-box"));
+        assert!(HOOK_JS_SOURCE.contains("Custom Hz"));
+        assert_eq!(
+            HOOK_JS_SOURCE.matches('{').count(),
+            HOOK_JS_SOURCE.matches('}').count()
+        );
+        assert_eq!(
+            HOOK_JS_SOURCE.matches('(').count(),
+            HOOK_JS_SOURCE.matches(')').count()
+        );
+        assert_eq!(
+            HOOK_JS_SOURCE.matches('[').count(),
+            HOOK_JS_SOURCE.matches(']').count()
+        );
     }
 }

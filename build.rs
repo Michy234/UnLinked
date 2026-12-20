@@ -32,6 +32,11 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=assets/icon.png");
     println!("cargo:rerun-if-changed=quest1_module/q1_link_104hz.zip");
+    println!("cargo:rerun-if-changed=hook/Cargo.toml");
+    println!("cargo:rerun-if-changed=hook/src/lib.rs");
+    println!("cargo:rerun-if-changed=hook/src/detour.rs");
+    println!("cargo:rerun-if-changed=hook/src/scanner.rs");
+    println!("cargo:rerun-if-env-changed=UNLINKED_HOOK_DLL");
 
     let ico_bytes = fs::read("assets/icon.ico").expect("assets/icon.ico not found");
     assert!(ico_bytes.len() >= 6, "icon.ico too small");
@@ -188,4 +193,65 @@ fn main() {
     let obj_path = out_dir.join("icon_res.o");
     fs::write(&obj_path, &obj).expect("failed to write icon_res.o");
     println!("cargo:rustc-link-arg={}", obj_path.display());
+
+    // Embed Quest 3 in-memory timing hook DLL into the single UnLinked.exe binary.
+    let hook_out = out_dir.join("ovr_timing_hook.dll");
+    let mut hook_src: Option<PathBuf> = None;
+    if let Ok(explicit) = env::var("UNLINKED_HOOK_DLL") {
+        let p = PathBuf::from(explicit);
+        if p.is_file() {
+            hook_src = Some(p);
+        } else {
+            panic!("UNLINKED_HOOK_DLL points to missing file: {}", p.display());
+        }
+    }
+    if hook_src.is_none() {
+        let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+        let candidates = [
+            manifest_dir.join("hook/target/x86_64-pc-windows-msvc/release/ovr_timing_hook.dll"),
+            manifest_dir.join("hook/target/release/ovr_timing_hook.dll"),
+        ];
+        for c in candidates {
+            if c.is_file() {
+                hook_src = Some(c);
+                break;
+            }
+        }
+    }
+    if let Some(src) = hook_src {
+        fs::copy(&src, &hook_out).unwrap_or_else(|e| {
+            panic!("Failed to copy {} to {}: {e}", src.display(), hook_out.display())
+        });
+    } else {
+        let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+        let hook_manifest = manifest_dir.join("hook/Cargo.toml");
+        let hook_target_dir = out_dir.join("hook-target");
+        let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let mut cmd = std::process::Command::new(cargo);
+        cmd.args([
+            "build",
+            "--release",
+            "--manifest-path",
+            &hook_manifest.to_string_lossy(),
+            "--target-dir",
+            &hook_target_dir.to_string_lossy(),
+        ]);
+        if let Ok(target) = env::var("TARGET") {
+            if target == "x86_64-pc-windows-msvc" || target == "x86_64-pc-windows-gnu" {
+                cmd.args(["--target", &target]);
+            }
+        }
+        let status = cmd
+            .status()
+            .expect("failed to invoke cargo build for hook/ovr_timing_hook.dll");
+        assert!(status.success(), "building hook/ovr_timing_hook.dll failed");
+        let built = env::var("TARGET")
+            .ok()
+            .map(|t| hook_target_dir.join(t).join("release/ovr_timing_hook.dll"))
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| hook_target_dir.join("release/ovr_timing_hook.dll"));
+        fs::copy(&built, &hook_out).unwrap_or_else(|e| {
+            panic!("Failed to copy built hook DLL {} to {}: {e}", built.display(), hook_out.display())
+        });
+    }
 }

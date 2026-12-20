@@ -39,6 +39,17 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Test and build Quest 3 hook DLL
+        shell: pwsh
+        run: |
+          cargo test --locked --manifest-path hook/Cargo.toml --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "hook tests failed" }
+          cargo build --release --locked --manifest-path hook/Cargo.toml --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "hook release build failed" }
+          $hookDll = Join-Path $PWD "hook/target/x86_64-pc-windows-msvc/release/ovr_timing_hook.dll"
+          if (-not (Test-Path $hookDll)) { throw "Missing built hook DLL at $hookDll" }
+          "UNLINKED_HOOK_DLL=$hookDll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Run unit tests
         run: cargo test --locked --target x86_64-pc-windows-msvc
 

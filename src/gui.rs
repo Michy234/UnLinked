@@ -9,12 +9,14 @@ use std::sync::Arc;
 use std::thread;
 
 use crate::adb::AdbStatus;
-use crate::config::{APP_TITLE, APP_VERSION, ICON_PNG, Q1_DISCORD_CHANNEL, Q1_DISCORD_URL, QPRO_OC_URL};
+use crate::config::{
+    TargetMode, APP_TITLE, APP_VERSION, ICON_PNG, Q1_DISCORD_CHANNEL, Q1_DISCORD_URL, QPRO_OC_URL,
+};
 use crate::diagnostics::{diagnose_latest_log, DiagnoseReport};
 use crate::logger::export_support_log;
 use crate::ops::{
-    fix_link_wont_launch, get_full_status, install_headset_timing_module, install_patch,
-    remove_patch, FullStatus,
+    fix_link_wont_launch, get_full_status, inject_hook_action, install_headset_timing_module,
+    install_patch_for_target, remove_patch, start_watcher_action, FullStatus,
 };
 use crate::win32::{open_url_in_browser, reveal_file_in_explorer};
 
@@ -39,11 +41,14 @@ const ERR_TEXT: Color32 = Color32::from_rgb(0xf8, 0x71, 0x71);
 const LINK_REPAIR: Color32 = Color32::from_rgb(0xd4, 0xa2, 0x4c);
 const LINK_REPAIR_HOVER: Color32 = Color32::from_rgb(0xf0, 0xc4, 0x6c);
 
-const BASE_WIN_W: f32 = 460.0;
-const BASE_WIN_H: f32 = 340.0;
-const MIN_WIN_W: f32 = 420.0;
-const MIN_WIN_H: f32 = 300.0;
+const BASE_WIN_W: f32 = 480.0;
+const BASE_WIN_H: f32 = 420.0;
+const PICKER_WIN_W: f32 = 520.0;
+const PICKER_WIN_H: f32 = 560.0;
+const MIN_WIN_W: f32 = 440.0;
+const MIN_WIN_H: f32 = 340.0;
 const DIAG_EXTRA_H: f32 = 210.0;
+const ACCENT_BLUE: Color32 = Color32::from_rgb(0x58, 0xa6, 0xff);
 
 #[derive(Clone, Copy)]
 struct ActionPalette {
@@ -88,7 +93,15 @@ pub struct InstallGate {
     pub reason: String,
 }
 
+#[cfg(test)]
 pub fn evaluate_install_gate(adb: Option<&AdbStatus>) -> InstallGate {
+    evaluate_install_gate_for_mode(adb, None)
+}
+
+pub fn evaluate_install_gate_for_mode(
+    adb: Option<&AdbStatus>,
+    mode: Option<TargetMode>,
+) -> InstallGate {
     let Some(adb) = adb else {
         return InstallGate {
             allowed: false,
@@ -110,8 +123,21 @@ pub fn evaluate_install_gate(adb: Option<&AdbStatus>) -> InstallGate {
                 .unwrap_or_else(|| "Unsupported headset connected.".to_string()),
         };
     }
-    match adb.device_code.as_deref() {
-        Some("monterey") => {
+    let dev_code = adb.device_code.as_deref().unwrap_or("");
+    if let Some(selected) = mode {
+        if TargetMode::from_device_code(dev_code) != Some(selected) {
+            return InstallGate {
+                allowed: false,
+                reason: format!(
+                    "Connected headset is {} ({dev_code}), but {} mode is selected. Switch headset mode first.",
+                    adb.device_name.as_deref().unwrap_or(dev_code),
+                    selected.display_name()
+                ),
+            };
+        }
+    }
+    match dev_code {
+        "monterey" => {
             if adb.retimed_boot_detected == Some(false) {
                 return InstallGate {
                     allowed: false,
@@ -125,7 +151,7 @@ pub fn evaluate_install_gate(adb: Option<&AdbStatus>) -> InstallGate {
                 reason: String::new(),
             }
         }
-        Some("seacliff") => {
+        "seacliff" => {
             let panel_max = adb.panel_max_fps.unwrap_or(90);
             if adb.oc_module.is_none() && panel_max <= 90 {
                 return InstallGate {
@@ -140,6 +166,10 @@ pub fn evaluate_install_gate(adb: Option<&AdbStatus>) -> InstallGate {
                 reason: String::new(),
             }
         }
+        "eureka" => InstallGate {
+            allowed: true,
+            reason: String::new(),
+        },
         _ => InstallGate {
             allowed: false,
             reason: "Unsupported headset connected.".to_string(),
@@ -218,6 +248,7 @@ struct ResultBanner {
 pub struct UnLinkedApp {
     asar_path: PathBuf,
     adb_path: Option<String>,
+    selected_mode: Option<TargetMode>,
     tx: Sender<BgEvent>,
     rx: Receiver<BgEvent>,
     busy: BusyKind,
@@ -230,7 +261,12 @@ pub struct UnLinkedApp {
 }
 
 impl UnLinkedApp {
-    fn new(cc: &eframe::CreationContext<'_>, asar_path: PathBuf, adb_path: Option<String>) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        asar_path: PathBuf,
+        adb_path: Option<String>,
+        initial_mode: Option<TargetMode>,
+    ) -> Self {
         apply_flat_dark_style(&cc.egui_ctx);
 
         let icon_tex = decode_png_rgba(ICON_PNG).ok().map(|(rgba, w, h)| {
@@ -243,6 +279,7 @@ impl UnLinkedApp {
         let mut app = Self {
             asar_path,
             adb_path,
+            selected_mode: initial_mode,
             tx,
             rx,
             busy: BusyKind::Idle,
@@ -475,9 +512,169 @@ impl UnLinkedApp {
         });
     }
 
+    fn render_mode_picker(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let icon_w = if self.icon_tex.is_some() { 30.0 } else { 0.0 };
+        let icon_gap = if self.icon_tex.is_some() { 10.0 } else { 0.0 };
+        let title_galley = ui.painter().layout_no_wrap(
+            APP_TITLE.to_string(),
+            FontId::proportional(20.0),
+            TEXT_PRIMARY,
+        );
+        let ver_text = format!("v{APP_VERSION}");
+        let ver_galley = ui
+            .painter()
+            .layout_no_wrap(ver_text.clone(), FontId::monospace(10.5), TEXT_MUTED);
+        let pill_pad = Vec2::new(7.0, 3.0);
+        let pill_size = ver_galley.size() + pill_pad * 2.0;
+        let pill_gap = 8.0;
+        let total_w = icon_w + icon_gap + title_galley.size().x + pill_gap + pill_size.x;
+        let lead = ((ui.available_width() - total_w) * 0.5).max(0.0);
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(lead);
+            if let Some(ref tex) = self.icon_tex {
+                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(30.0)));
+                ui.add_space(icon_gap);
+            }
+            ui.label(
+                RichText::new(APP_TITLE)
+                    .size(20.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.add_space(pill_gap);
+            let (pill_rect, _) = ui.allocate_exact_size(pill_size, Sense::hover());
+            ui.painter().rect(
+                pill_rect,
+                CornerRadius::same(4),
+                PILL_BG,
+                Stroke::new(1.0_f32, BORDER),
+                StrokeKind::Inside,
+            );
+            ui.painter().galley(
+                Pos2::new(
+                    pill_rect.left() + pill_pad.x,
+                    pill_rect.center().y - ver_galley.size().y * 0.5,
+                ),
+                ver_galley,
+                TEXT_MUTED,
+            );
+        });
+
+        ui.add_space(6.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("Choose which headset you want to unlock")
+                    .size(12.5)
+                    .color(TEXT_MUTED),
+            );
+        });
+
+        let detected_mode = self.status.as_ref().and_then(|st| {
+            if st.adb.connected && st.adb.supported {
+                st.adb
+                    .device_code
+                    .as_deref()
+                    .and_then(TargetMode::from_device_code)
+            } else {
+                None
+            }
+        });
+
+        ui.add_space(12.0);
+        let cards: &[(TargetMode, &str, &str, &[&str], &[&str])] = &[
+            (
+                TargetMode::Quest1,
+                "Meta Quest 1",
+                "90 / 104 Hz",
+                &[
+                    "Root (Magisk) + 90/104 Hz retimed boot image & companion module (vd90hz / q1_104hz)",
+                    "USB Debugging (ADB) to verify boot image, install q1_link_104hz & reboot",
+                ],
+                &["Meta Horizon Link UI patch (app.asar) to pick Hz inside Link"],
+            ),
+            (
+                TargetMode::QuestPro,
+                "Meta Quest Pro",
+                "100 - 180 Hz",
+                &[
+                    "Root (Magisk) + quest-pro-display-overclock (qp_refresh120 or qp_refresh165)",
+                    "USB Debugging (ADB) to generate & install qpro_link_oc & reboot",
+                ],
+                &["Meta Horizon Link UI patch (app.asar) to pick Hz inside Link"],
+            ),
+            (
+                TargetMode::Quest3,
+                "Meta Quest 3",
+                "144 - 240 Hz + Custom",
+                &[
+                    "PC memory hook (ovr_timing_hook.dll, Admin UAC) for >120 Hz — no root or Magisk needed",
+                    "USB Debugging (ADB) to push debug.oculus.refreshRate & forceDisplayScaling (0 <=207 Hz, 1 >207 Hz)",
+                ],
+                &[
+                    "Meta Horizon Link UI patch (144/165/200/207/240 + inline Custom Hz)",
+                    "Auto-inject watcher to keep hook active across OVRService restarts",
+                ],
+            ),
+        ];
+
+        for (mode, title, badge, required, optional) in cards {
+            let is_detected = detected_mode == Some(*mode);
+            if mode_picker_card(ui, title, badge, is_detected, required, optional) {
+                self.selected_mode = Some(*mode);
+                self.result = None;
+                let extra = if self.show_diagnostics { DIAG_EXTRA_H } else { 0.0 };
+                let target_h = if *mode == TargetMode::Quest3 {
+                    BASE_WIN_H + 56.0 + extra
+                } else {
+                    BASE_WIN_H + extra
+                };
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                    BASE_WIN_W,
+                    target_h,
+                )));
+            }
+            ui.add_space(10.0);
+        }
+
+        ui.horizontal(|ui| {
+            let adb_txt = match self.status.as_ref().map(|s| &s.adb) {
+                None => "Checking ADB...".to_string(),
+                Some(a) if a.connected && a.supported => {
+                    format!("Detected: {}", a.device_name.as_deref().unwrap_or("Quest"))
+                }
+                Some(a) if a.connected && !a.supported => {
+                    format!("Unsupported device: {}", a.device_name.as_deref().unwrap_or("Unknown"))
+                }
+                Some(_) => "No headset connected over USB (ADB) — you can still pick a mode".to_string(),
+            };
+            ui.label(RichText::new(adb_txt).size(10.5).color(TEXT_DIM));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if compact_ghost_button(
+                    ui,
+                    if self.busy == BusyKind::Refreshing {
+                        "Refreshing..."
+                    } else {
+                        "Refresh"
+                    },
+                    !self.is_busy(),
+                )
+                .clicked()
+                {
+                    self.spawn_refresh_status(ctx);
+                }
+            });
+        });
+    }
+
     fn render_primary_action(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let patch_installed = self.status.as_ref().is_some_and(|s| s.patch_installed);
-        let gate = evaluate_install_gate(self.status.as_ref().map(|s| &s.adb));
+        let selected_mode = self.selected_mode;
+        let gate = evaluate_install_gate_for_mode(
+            self.status.as_ref().map(|s| &s.adb),
+            selected_mode,
+        );
 
         let (label, palette, enabled, show_spinner, tooltip): (
             String,
@@ -545,32 +742,146 @@ impl UnLinkedApp {
                     |asar, adb| remove_patch(asar, adb, true),
                 );
             } else {
+                let mode_copy = selected_mode;
                 self.spawn_action(
                     ctx,
                     "Install Patch",
                     "Installing patch...",
                     false,
-                    |asar, adb| install_patch(asar, adb, false, true),
+                    move |asar, adb| install_patch_for_target(asar, adb, mode_copy, false, true),
                 );
             }
         }
 
         ui.add_space(8.0);
+        let hint = if selected_mode == Some(TargetMode::Quest3) {
+            "Select 144 / 165 / 200 / 207 / 240 Hz or Custom Hz inside\nMeta Horizon Link -> Devices -> Graphics Preferences"
+        } else {
+            "Select your refresh rate inside Meta Horizon Link\nDevices -> Graphics Preferences"
+        };
         ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new(
-                    "Select your refresh rate inside Meta Horizon Link\nDevices -> Graphics Preferences",
-                )
-                .size(11.5)
-                .color(TEXT_DIM),
-            );
+            ui.label(RichText::new(hint).size(11.5).color(TEXT_DIM));
         });
     }
 
+    fn render_q3_hook_strip(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let can_act = !self.is_busy();
+        let mut do_inject = false;
+        let mut do_watch = false;
+
+        let (border, dot, title, title_col, body, watcher_running) = match self.status.as_ref().map(|s| &s.hook) {
+            None => (
+                BORDER,
+                TEXT_DIM,
+                "PC Hook (ovr_timing_hook.dll)",
+                TEXT_MUTED,
+                "Checking OVRServer_x64.exe hook status...".to_string(),
+                false,
+            ),
+            Some(hk) if hk.hook_loaded == Some(true) => (
+                OK_GREEN,
+                OK_GREEN,
+                "PC Hook active in OVRServer_x64.exe",
+                TEXT_PRIMARY,
+                format!(
+                    "PID {} ready for >120 Hz on Quest 3.{}",
+                    hk.ovr_pid.unwrap_or(0),
+                    if hk.watcher_running {
+                        " Auto-inject watcher is running."
+                    } else {
+                        " Start the watcher to auto-reinject if OVRService restarts."
+                    }
+                ),
+                hk.watcher_running,
+            ),
+            Some(hk) if !hk.ovr_running => (
+                WARN_AMBER,
+                WARN_AMBER,
+                "OVRServer_x64.exe not running",
+                WARN_TEXT,
+                "Start Meta Horizon Link first, then inject ovr_timing_hook.dll (or start the auto-inject watcher).".to_string(),
+                hk.watcher_running,
+            ),
+            Some(hk) if hk.hook_loaded == Some(false) => (
+                WARN_AMBER,
+                WARN_AMBER,
+                "PC Hook not loaded yet",
+                WARN_TEXT,
+                format!(
+                    "OVRServer_x64.exe (PID {}) needs ovr_timing_hook.dll injected (Admin UAC) for >120 Hz.",
+                    hk.ovr_pid.unwrap_or(0)
+                ),
+                hk.watcher_running,
+            ),
+            Some(hk) => (
+                BORDER,
+                TEXT_DIM,
+                "PC Hook status requires Admin check",
+                TEXT_PRIMARY,
+                format!(
+                    "Click Inject Hook (Admin UAC) to ensure ovr_timing_hook.dll is loaded in OVRServer_x64.exe (PID {}).",
+                    hk.ovr_pid.unwrap_or(0)
+                ),
+                hk.watcher_running,
+            ),
+        };
+
+        card_frame(border).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                paint_status_dot(ui, dot);
+                ui.label(RichText::new(title).size(12.0).strong().color(title_col));
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new(body).size(11.5).color(TEXT_MUTED));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if compact_ghost_button(ui, "Inject Hook", can_act).clicked() {
+                    do_inject = true;
+                }
+                ui.add_space(6.0);
+                let w_label = if watcher_running {
+                    "Watcher active"
+                } else {
+                    "Start Watcher"
+                };
+                if compact_ghost_button(ui, w_label, can_act && !watcher_running).clicked() {
+                    do_watch = true;
+                }
+            });
+        });
+
+        if do_inject {
+            self.spawn_action(
+                ctx,
+                "Inject Quest 3 Hook",
+                "Injecting ovr_timing_hook.dll...",
+                false,
+                |_, _| inject_hook_action(),
+            );
+        } else if do_watch {
+            self.spawn_action(
+                ctx,
+                "Start Auto-Inject Watcher",
+                "Starting watcher...",
+                false,
+                |_, _| start_watcher_action(),
+            );
+        }
+    }
+
     fn render_headset_strip(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let selected_mode = self.selected_mode;
         let border_col = match self.status.as_ref().map(|s| &s.adb) {
             Some(adb) if !adb.connected => WARN_AMBER,
             Some(adb) if adb.connected && !adb.supported => ERR_RED,
+            Some(adb)
+                if adb.connected
+                    && selected_mode.is_some()
+                    && TargetMode::from_device_code(adb.device_code.as_deref().unwrap_or(""))
+                        != selected_mode =>
+            {
+                WARN_AMBER
+            }
             Some(adb)
                 if adb.connected
                     && adb.device_code.as_deref() == Some("monterey")
@@ -617,11 +928,16 @@ impl UnLinkedApp {
 
             if !adb.connected {
                 let err_msg = adb.error.as_deref();
+                let default_body = if selected_mode == Some(TargetMode::Quest3) {
+                    "ADB is required to push debug.oculus.allRefreshRates, debug.oculus.refreshRate, and debug.oculus.forceDisplayScaling (0 <=207 Hz native 4128x2208, 1 >207 Hz scaled 3104x1664). No root or Magisk needed. You can still install the PC patch now."
+                } else {
+                    "Connect your Quest 1 or Quest Pro over USB with USB Debugging enabled so UnLinked can verify the retimed boot image and install the required headset timing module. Without the headset module active, selecting >72 Hz will bootloop Meta Horizon Link."
+                };
                 let (dot, title, body) = match err_msg {
                     None | Some("No headset connected over ADB.") => (
                         WARN_AMBER,
                         "No headset detected over USB (ADB)",
-                        "Connect your Quest 1 or Quest Pro over USB with USB Debugging enabled so UnLinked can verify the retimed boot image and install the required headset timing module. Without the headset module active, selecting >72 Hz will bootloop Meta Horizon Link.",
+                        default_body,
                     ),
                     Some(msg) if msg.to_ascii_lowercase().contains("not authorized") => (
                         WARN_AMBER,
@@ -657,7 +973,7 @@ impl UnLinkedApp {
                 }
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("Only Meta Quest 1 and Meta Quest Pro are supported.")
+                    RichText::new("Only Meta Quest 1, Meta Quest Pro, and Meta Quest 3 are supported.")
                         .size(11.5)
                         .color(TEXT_MUTED),
                 );
@@ -665,6 +981,42 @@ impl UnLinkedApp {
             }
 
             let code = adb.device_code.as_deref().unwrap_or("");
+            if code == "eureka" {
+                let fs_val = if adb.force_display_scaling.is_empty() {
+                    "0"
+                } else {
+                    &adb.force_display_scaling
+                };
+                let res_mode = if fs_val == "1" {
+                    "scaled 3104x1664 (>207 Hz)"
+                } else {
+                    "native 4128x2208 (<=207 Hz)"
+                };
+                let rate_txt = if adb.refresh_rate.is_empty() {
+                    "unset".to_string()
+                } else {
+                    format!("{} Hz", adb.refresh_rate)
+                };
+                if headset_header_row(
+                    ui,
+                    OK_GREEN,
+                    "Meta Quest 3 - Ready over ADB (no root needed)",
+                    TEXT_PRIMARY,
+                    refresh_label,
+                    can_refresh,
+                ) {
+                    do_refresh = true;
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "debug.oculus.refreshRate={rate_txt} · forceDisplayScaling={fs_val} ({res_mode})"
+                    ))
+                    .size(11.5)
+                    .color(TEXT_MUTED),
+                );
+                return;
+            }
             if code == "monterey" {
                 match adb.retimed_boot_detected {
                     Some(false) => {
@@ -1064,7 +1416,7 @@ impl UnLinkedApp {
             ui.add_space(6.0);
             ui.label(
                 RichText::new(
-                    "Link bootlooping or won't launch? Click 'Link won't launch? Repair' (bottom-right). Usually the Magisk timing module (q1_link_104hz / qpro_link_oc) is missing, disabled, or pending a headset reboot. Use 'Save Support Log' to share logs.",
+                    "Link bootlooping or won't launch? Click 'Link won't launch? Repair' (bottom-right). Quest 1/Pro: Magisk timing module (q1_link_104hz / qpro_link_oc) may be missing or pending reboot. Quest 3 >120 Hz: ensure ovr_timing_hook.dll is loaded and ADB forceDisplayScaling is synced. Use 'Save Support Log' to share logs.",
                 )
                 .size(10.5)
                 .color(TEXT_DIM),
@@ -1160,16 +1512,107 @@ impl eframe::App for UnLinkedApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        self.render_hero_brand(ui);
-                        ui.add_space(18.0);
-                        self.render_primary_action(ctx, ui);
-                        ui.add_space(16.0);
-                        self.render_headset_strip(ctx, ui);
+                        if let Some(mode) = self.selected_mode {
+                            ui.horizontal(|ui| {
+                                if footer_link_button(
+                                    ui,
+                                    "\u{2190} Switch headset",
+                                    !self.is_busy(),
+                                    TEXT_MUTED,
+                                    TEXT_PRIMARY,
+                                )
+                                .clicked()
+                                {
+                                    self.selected_mode = None;
+                                    self.result = None;
+                                    let extra = if self.show_diagnostics { DIAG_EXTRA_H } else { 0.0 };
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                                        Vec2::new(PICKER_WIN_W, PICKER_WIN_H + extra),
+                                    ));
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(mode.display_name())
+                                            .size(11.0)
+                                            .color(ACCENT_BLUE),
+                                    );
+                                });
+                            });
+                            ui.add_space(8.0);
+                            self.render_hero_brand(ui);
+                            ui.add_space(16.0);
+                            self.render_primary_action(ctx, ui);
+                            ui.add_space(14.0);
+                            self.render_headset_strip(ctx, ui);
+                            if mode == TargetMode::Quest3 {
+                                ui.add_space(10.0);
+                                self.render_q3_hook_strip(ctx, ui);
+                            }
+                        } else {
+                            self.render_mode_picker(ctx, ui);
+                        }
                         self.render_result_banner(ui);
                         self.render_diagnostics_panel(ctx, ui);
                     });
             });
     }
+}
+
+fn mode_picker_card(
+    ui: &mut egui::Ui,
+    title: &str,
+    rate_badge: &str,
+    detected: bool,
+    required: &[&str],
+    optional: &[&str],
+) -> bool {
+    let border_col = if detected { OK_GREEN } else { BORDER };
+    let frame = egui::Frame::new()
+        .fill(PANEL_BG)
+        .stroke(Stroke::new(1.0_f32, border_col))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(14, 11));
+    let inner = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).size(13.5).strong().color(TEXT_PRIMARY));
+            ui.add_space(4.0);
+            ui.label(RichText::new(rate_badge).size(11.0).color(ACCENT_BLUE));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if detected {
+                    ui.label(RichText::new("Detected").size(10.5).strong().color(OK_TEXT));
+                } else {
+                    ui.label(RichText::new("Select \u{2192}").size(11.0).color(TEXT_DIM));
+                }
+            });
+        });
+        ui.add_space(6.0);
+        ui.label(RichText::new("REQUIRED").size(9.5).strong().color(WARN_TEXT));
+        for item in required {
+            ui.label(RichText::new(format!("\u{2022} {item}")).size(11.0).color(TEXT_MUTED));
+        }
+        ui.add_space(5.0);
+        ui.label(RichText::new("OPTIONAL").size(9.5).strong().color(TEXT_DIM));
+        for item in optional {
+            ui.label(RichText::new(format!("\u{2022} {item}")).size(11.0).color(TEXT_DIM));
+        }
+    });
+    let resp = ui.interact(
+        inner.response.rect,
+        ui.make_persistent_id(format!("mode-card-{title}")),
+        Sense::click(),
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        let stroke_col = if detected { OK_TEXT } else { BORDER_STRONG };
+        ui.painter().rect_stroke(
+            inner.response.rect,
+            CornerRadius::same(8),
+            Stroke::new(1.5_f32, stroke_col),
+            StrokeKind::Inside,
+        );
+    }
+    resp.clicked()
 }
 
 fn headset_header_row(
@@ -1446,9 +1889,20 @@ fn apply_flat_dark_style(ctx: &egui::Context) {
     ctx.set_visuals(visuals);
 }
 
-pub fn launch_native_gui(asar_path: &Path, adb_path: Option<&str>) -> i32 {
+pub fn launch_native_gui(
+    asar_path: &Path,
+    adb_path: Option<&str>,
+    initial_mode: Option<TargetMode>,
+) -> i32 {
+    let (init_w, init_h) = if initial_mode.is_none() {
+        (PICKER_WIN_W, PICKER_WIN_H)
+    } else if initial_mode == Some(TargetMode::Quest3) {
+        (BASE_WIN_W, BASE_WIN_H + 56.0)
+    } else {
+        (BASE_WIN_W, BASE_WIN_H)
+    };
     let mut vp = egui::ViewportBuilder::default()
-        .with_inner_size([BASE_WIN_W, BASE_WIN_H])
+        .with_inner_size([init_w, init_h])
         .with_min_inner_size([MIN_WIN_W, MIN_WIN_H])
         .with_title(APP_TITLE);
 
@@ -1471,7 +1925,7 @@ pub fn launch_native_gui(asar_path: &Path, adb_path: Option<&str>) -> i32 {
     match eframe::run_native(
         APP_TITLE,
         options,
-        Box::new(move |cc| Ok(Box::new(UnLinkedApp::new(cc, asar, adb)))),
+        Box::new(move |cc| Ok(Box::new(UnLinkedApp::new(cc, asar, adb, initial_mode)))),
     ) {
         Ok(()) => 0,
         Err(e) => {
@@ -1502,10 +1956,21 @@ mod tests {
         let unsupported = AdbStatus {
             connected: true,
             supported: false,
-            unsupported_reason: Some("Quest 3 unsupported".to_string()),
+            unsupported_reason: Some("Quest 2 unsupported".to_string()),
             ..Default::default()
         };
         assert!(!evaluate_install_gate(Some(&unsupported)).allowed);
+
+        let q3 = AdbStatus {
+            connected: true,
+            supported: true,
+            device_code: Some("eureka".to_string()),
+            device_name: Some("Meta Quest 3".to_string()),
+            ..Default::default()
+        };
+        assert!(evaluate_install_gate(Some(&q3)).allowed);
+        assert!(evaluate_install_gate_for_mode(Some(&q3), Some(TargetMode::Quest3)).allowed);
+        assert!(!evaluate_install_gate_for_mode(Some(&q3), Some(TargetMode::Quest1)).allowed);
 
         let q1_stock = AdbStatus {
             connected: true,

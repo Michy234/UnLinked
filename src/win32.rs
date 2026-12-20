@@ -61,6 +61,8 @@ pub struct ElevatedOps {
     pub asw_disabled: Option<u32>,
     pub kill_client: bool,
     pub restart_service: bool,
+    #[serde(default)]
+    pub inject_hook: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -572,6 +574,16 @@ pub fn execute_elevated_ops_direct(ops: &ElevatedOps) -> ElevatedResult {
 
     if ops.restart_service {
         match restart_or_start_ovr_service() {
+            Ok(m) => messages.push(m),
+            Err(e) => {
+                messages.push(e);
+                return ElevatedResult { ok: false, messages };
+            }
+        }
+    }
+
+    if ops.inject_hook {
+        match crate::hook::inject_into_ovr_server() {
             Ok(m) => messages.push(m),
             Err(e) => {
                 messages.push(e);

@@ -1,5 +1,7 @@
+use serde::{Deserialize, Serialize};
+
 pub const APP_TITLE: &str = "UnLinked";
-pub const APP_VERSION: &str = "3.1";
+pub const APP_VERSION: &str = "4.0";
 
 pub const REMOTE_HEADSET_KEY: &str = r"Software\Oculus\RemoteHeadset";
 pub const OCULUS_HKLM_KEY: &str = r"Software\Oculus";
@@ -9,13 +11,66 @@ pub const Q1_DISCORD_URL: &str = "https://discord.gg/6JSH88u2Rd";
 pub const Q1_DISCORD_CHANNEL: &str = "#community-methods";
 pub const QPRO_OC_URL: &str = "https://github.com/CreoleVR/quest-pro-display-overclock";
 
+pub const Q1_EXTRA_RATES: &[u32] = &[72, 90, 104];
+pub const Q3_EXTRA_RATES: &[u32] = &[144, 165, 200, 207, 240];
+pub const Q3_SCALING_THRESHOLD_HZ: u32 = 207;
+pub const Q3_MIN_HZ: u32 = 60;
+pub const Q3_MAX_HZ: u32 = 240;
+
+pub const HOOK_DLL_NAME: &str = "ovr_timing_hook.dll";
+
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 pub const Q1_MODULE_ZIP: &[u8] = include_bytes!("../quest1_module/q1_link_104hz.zip");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TargetMode {
+    Quest1,
+    QuestPro,
+    Quest3,
+}
+
+impl TargetMode {
+    pub fn as_family(self) -> &'static str {
+        match self {
+            TargetMode::Quest1 => "quest1",
+            TargetMode::QuestPro => "questpro",
+            TargetMode::Quest3 => "quest3",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            TargetMode::Quest1 => "Meta Quest 1",
+            TargetMode::QuestPro => "Meta Quest Pro",
+            TargetMode::Quest3 => "Meta Quest 3",
+        }
+    }
+
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "quest1" | "q1" | "monterey" => Some(TargetMode::Quest1),
+            "questpro" | "qpro" | "qp" | "seacliff" => Some(TargetMode::QuestPro),
+            "quest3" | "q3" | "eureka" => Some(TargetMode::Quest3),
+            _ => None,
+        }
+    }
+
+    pub fn from_device_code(code: &str) -> Option<Self> {
+        match code.to_ascii_lowercase().as_str() {
+            "monterey" => Some(TargetMode::Quest1),
+            "seacliff" => Some(TargetMode::QuestPro),
+            "eureka" => Some(TargetMode::Quest3),
+            _ => None,
+        }
+    }
+}
 
 pub fn supported_headset_info(device_code: &str) -> Option<(&'static str, &'static str, u32, u32)> {
     match device_code.to_ascii_lowercase().as_str() {
         "monterey" => Some(("quest1", "Meta Quest 1", 60, 104)),
         "seacliff" => Some(("questpro", "Meta Quest Pro", 60, 180)),
+        "eureka" => Some(("quest3", "Meta Quest 3", 60, 240)),
         _ => None,
     }
 }
@@ -23,7 +78,6 @@ pub fn supported_headset_info(device_code: &str) -> Option<(&'static str, &'stat
 pub fn unsupported_headset_name(device_code: &str) -> Option<&'static str> {
     match device_code.to_ascii_lowercase().as_str() {
         "hollywood" => Some("Meta Quest 2"),
-        "eureka" => Some("Meta Quest 3"),
         "panther" => Some("Meta Quest 3S"),
         _ => None,
     }

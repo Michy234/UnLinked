@@ -1,4 +1,5 @@
 /target/
+/hook/target/
 *.tmp
 *.bak
 Thumbs.db
