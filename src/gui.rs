@@ -44,8 +44,8 @@ const LINK_REPAIR_HOVER: Color32 = Color32::from_rgb(0xf0, 0xc4, 0x6c);
 
 const BASE_WIN_W: f32 = 480.0;
 const BASE_WIN_H: f32 = 420.0;
-const PICKER_WIN_W: f32 = 520.0;
-const PICKER_WIN_H: f32 = 560.0;
+const PICKER_WIN_W: f32 = 480.0;
+const PICKER_WIN_H: f32 = 350.0;
 const MIN_WIN_W: f32 = 440.0;
 const MIN_WIN_H: f32 = 340.0;
 const DIAG_EXTRA_H: f32 = 210.0;
@@ -588,49 +588,19 @@ impl UnLinkedApp {
         });
 
         ui.add_space(12.0);
-        let cards: &[(TargetMode, &str, &str, &[&str], &[&str])] = &[
-            (
-                TargetMode::Quest1,
-                "Meta Quest 1",
-                "90 / 104 Hz",
-                &[
-                    "Root (Magisk) + 90/104 Hz retimed boot image & companion module (vd90hz / q1_104hz)",
-                    "USB Debugging (ADB) to verify boot image, install q1_link_104hz & reboot",
-                ],
-                &["Meta Horizon Link UI patch (app.asar) to pick Hz inside Link"],
-            ),
-            (
-                TargetMode::QuestPro,
-                "Meta Quest Pro",
-                "100 - 180 Hz",
-                &[
-                    "Root (Magisk) + quest-pro-display-overclock (qp_refresh120 or qp_refresh165)",
-                    "USB Debugging (ADB) to generate & install qpro_link_oc & reboot",
-                ],
-                &["Meta Horizon Link UI patch (app.asar) to pick Hz inside Link"],
-            ),
-            (
-                TargetMode::Quest3,
-                "Meta Quest 3",
-                "144 - 240 Hz + Custom",
-                &[
-                    "PC memory hook (ovr_timing_hook.dll, Admin UAC) for >120 Hz — no root or Magisk needed",
-                    "USB Debugging (ADB) to push debug.oculus.refreshRate & forceDisplayScaling (0 <=207 Hz, 1 >207 Hz)",
-                ],
-                &[
-                    "Meta Horizon Link UI patch (144/165/200/207/240 + inline Custom Hz)",
-                    "Auto-inject watcher to keep hook active across OVRService restarts",
-                ],
-            ),
+        let cards: &[(TargetMode, &str, &str)] = &[
+            (TargetMode::Quest1, "Meta Quest 1", "90 / 104 Hz"),
+            (TargetMode::QuestPro, "Meta Quest Pro", "100 - 180 Hz"),
+            (TargetMode::Quest3, "Meta Quest 3", "144 - 240 Hz + Custom"),
         ];
 
-        for (mode, title, badge, required, optional) in cards {
+        for (mode, title, badge) in cards {
             let is_detected = detected_mode == Some(*mode);
             let is_installed = self
                 .status
                 .as_ref()
                 .is_some_and(|st| st.is_mode_installed(*mode));
-            if mode_picker_card(ui, title, badge, is_detected, is_installed, required, optional) {
+            if mode_picker_card(ui, title, badge, is_detected, is_installed) {
                 self.selected_mode = Some(*mode);
                 self.result = None;
                 let extra = if self.show_diagnostics { DIAG_EXTRA_H } else { 0.0 };
@@ -1613,8 +1583,6 @@ fn mode_picker_card(
     rate_badge: &str,
     detected: bool,
     installed: bool,
-    required: &[&str],
-    optional: &[&str],
 ) -> bool {
     let border_col = if detected {
         OK_GREEN
@@ -1627,12 +1595,12 @@ fn mode_picker_card(
         .fill(PANEL_BG)
         .stroke(Stroke::new(1.0_f32, border_col))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(14, 11));
+        .inner_margin(egui::Margin::symmetric(14, 14));
     let inner = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(RichText::new(title).size(13.5).strong().color(TEXT_PRIMARY));
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             ui.label(RichText::new(rate_badge).size(11.0).color(ACCENT_BLUE));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if detected {
@@ -1649,16 +1617,6 @@ fn mode_picker_card(
                 }
             });
         });
-        ui.add_space(6.0);
-        ui.label(RichText::new("REQUIRED").size(9.5).strong().color(WARN_TEXT));
-        for item in required {
-            ui.label(RichText::new(format!("\u{2022} {item}")).size(11.0).color(TEXT_MUTED));
-        }
-        ui.add_space(5.0);
-        ui.label(RichText::new("OPTIONAL").size(9.5).strong().color(TEXT_DIM));
-        for item in optional {
-            ui.label(RichText::new(format!("\u{2022} {item}")).size(11.0).color(TEXT_DIM));
-        }
     });
     let resp = ui.interact(
         inner.response.rect,
