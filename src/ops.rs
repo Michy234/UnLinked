@@ -7,7 +7,7 @@ use crate::adb::{
     reboot_headset_adb, remove_headset_timing_module_if_connected, AdbStatus,
 };
 use crate::asar::{
-    check_asar_status, read_ui_hook_config, remove_ui_hook_files, write_ui_hook_files_full,
+    check_asar_status, read_ui_hook_config, remove_ui_hook_files, save_ui_hook_config,
     AsarStatus, UiHookConfig,
 };
 use crate::config::{
@@ -34,10 +34,23 @@ pub struct FullStatus {
     pub patch_installed: bool,
 }
 
+impl FullStatus {
+    pub fn is_mode_installed(&self, mode: TargetMode) -> bool {
+        self.asar.version == "v2"
+            && self.ui_hook.hook_exists
+            && self
+                .ui_hook
+                .enabled_headsets
+                .iter()
+                .any(|h| h == mode.as_family())
+    }
+}
+
 pub fn get_full_status(asar_path: &Path, adb_path: Option<&str>) -> FullStatus {
     let asar = check_asar_status(asar_path);
     let ui_hook = read_ui_hook_config();
-    let patch_installed = asar.version == "v2" && ui_hook.hook_exists;
+    let patch_installed =
+        asar.version == "v2" && ui_hook.hook_exists && !ui_hook.enabled_headsets.is_empty();
     FullStatus {
         registry: read_hkcu_remote_headset(),
         asw_disabled: read_asw_disabled(),
@@ -85,9 +98,11 @@ pub fn format_status_report(asar_path: &Path, adb_path: Option<&str>) -> String 
         ));
     }
     lines.push(format!(
-        "  UI hook ({}): extraRates={:?}, q3ExtraRates={:?}, activeHz={}",
+        "  UI hook ({}): enabled={:?}, q1Rates={:?}, qproRates={:?}, q3Rates={:?}, activeHz={}",
         if st.ui_hook.hook_exists { "present" } else { "missing" },
+        st.ui_hook.enabled_headsets,
         st.ui_hook.extra_rates,
+        st.ui_hook.qpro_extra_rates,
         st.ui_hook.q3_extra_rates,
         opt(st.ui_hook.active_hz)
     ));
@@ -449,20 +464,35 @@ pub fn install_patch_for_target(
         let active_hz = current_reg
             .refresh_rate
             .filter(|&hz| (Q3_MIN_HZ..=Q3_MAX_HZ).contains(&hz));
-        if let Err(e) = write_ui_hook_files_full(
-            Q1_EXTRA_RATES,
-            Q3_EXTRA_RATES,
-            prev_hook.custom_hz,
-            active_hz,
-            Some("quest3"),
-            resolved_adb_path,
-        ) {
+        let mut new_cfg = prev_hook.clone();
+        if !new_cfg.enabled_headsets.iter().any(|h| h == "quest3") {
+            new_cfg.enabled_headsets.push("quest3".to_string());
+        }
+        new_cfg.q3_extra_rates = Q3_EXTRA_RATES.to_vec();
+        if let Some(hz) = new_cfg.custom_hz {
+            if !new_cfg.q3_extra_rates.contains(&hz) {
+                new_cfg.q3_extra_rates.push(hz);
+            }
+        }
+        if new_cfg.extra_rates.is_empty() {
+            new_cfg.extra_rates = Q1_EXTRA_RATES.to_vec();
+        }
+        if let Some(hz) = active_hz {
+            new_cfg.active_hz = Some(hz);
+            new_cfg.active_hz_map.insert("quest3".to_string(), hz);
+        }
+        new_cfg.headset_family = Some("quest3".to_string());
+        if resolved_adb_path.is_some() {
+            new_cfg.adb_path = resolved_adb_path.map(|s| s.to_string());
+        }
+        if let Err(e) = save_ui_hook_config(&new_cfg) {
             logs.push(e);
             logger::log_lines("INSTALL", &logs);
             return (false, logs);
         }
         logs.push(format!(
-            "Installed Meta Horizon Client refresh rate hook (Quest 3 presets {Q3_EXTRA_RATES:?} Hz + Custom Hz)."
+            "Enabled Quest 3 in Meta Horizon Client UI ({Q3_EXTRA_RATES:?} Hz + Custom Hz). Active headsets: {:?}.",
+            new_cfg.enabled_headsets
         ));
 
         match hook::extract_hook_dll() {
@@ -497,14 +527,7 @@ pub fn install_patch_for_target(
                     logs.push(line.to_string());
                 }
                 if prev_hook.hook_exists {
-                    let _ = write_ui_hook_files_full(
-                        &prev_hook.extra_rates,
-                        &prev_hook.q3_extra_rates,
-                        prev_hook.custom_hz,
-                        prev_hook.active_hz,
-                        prev_hook.headset_family.as_deref(),
-                        prev_hook.adb_path.as_deref(),
-                    );
+                    let _ = save_ui_hook_config(&prev_hook);
                 } else {
                     remove_ui_hook_files();
                 }
@@ -618,20 +641,35 @@ pub fn install_patch_for_target(
         .refresh_rate
         .filter(|&hz| (60..=180).contains(&hz) && (!adb_info.connected || extra_rates.contains(&hz)));
 
-    if let Err(e) = write_ui_hook_files_full(
-        &extra_rates,
-        &prev_hook.q3_extra_rates,
-        prev_hook.custom_hz,
-        active_hz,
-        Some(family),
-        resolved_adb_path,
-    ) {
+    let mut new_cfg = prev_hook.clone();
+    if !new_cfg.enabled_headsets.iter().any(|h| h == family) {
+        new_cfg.enabled_headsets.push(family.to_string());
+    }
+    if family == "questpro" {
+        new_cfg.qpro_extra_rates = extra_rates.clone();
+    } else {
+        new_cfg.extra_rates = extra_rates.clone();
+    }
+    if new_cfg.q3_extra_rates.is_empty() {
+        new_cfg.q3_extra_rates = Q3_EXTRA_RATES.to_vec();
+    }
+    if let Some(hz) = active_hz {
+        new_cfg.active_hz = Some(hz);
+        new_cfg.active_hz_map.insert(family.to_string(), hz);
+    }
+    new_cfg.headset_family = Some(family.to_string());
+    if resolved_adb_path.is_some() {
+        new_cfg.adb_path = resolved_adb_path.map(|s| s.to_string());
+    }
+
+    if let Err(e) = save_ui_hook_config(&new_cfg) {
         logs.push(e);
         logger::log_lines("INSTALL", &logs);
         return (false, logs);
     }
     logs.push(format!(
-        "Installed Meta Horizon Client refresh rate hook ({extra_rates:?} Hz)."
+        "Enabled {family} in Meta Horizon Client UI ({extra_rates:?} Hz). Active headsets: {:?}.",
+        new_cfg.enabled_headsets
     ));
 
     match hook::extract_hook_dll() {
@@ -666,14 +704,7 @@ pub fn install_patch_for_target(
                     logs.push(line.to_string());
                 }
                 if prev_hook.hook_exists {
-                    let _ = write_ui_hook_files_full(
-                        &prev_hook.extra_rates,
-                        &prev_hook.q3_extra_rates,
-                        prev_hook.custom_hz,
-                        prev_hook.active_hz,
-                        prev_hook.headset_family.as_deref(),
-                        prev_hook.adb_path.as_deref(),
-                    );
+                    let _ = save_ui_hook_config(&prev_hook);
                 } else {
                     remove_ui_hook_files();
                 }
@@ -717,21 +748,130 @@ pub fn install_patch_for_target(
     (true, logs)
 }
 
-pub fn remove_patch(
+fn should_clear_global_refresh_rate(
+    reg_hz: Option<u32>,
+    target: TargetMode,
+    prev_cfg: &UiHookConfig,
+    remaining: &[String],
+) -> bool {
+    let Some(hz) = reg_hz else { return false };
+    if remaining.is_empty() {
+        return true;
+    }
+    if let Some(&mapped) = prev_cfg.active_hz_map.get(target.as_family()) {
+        if mapped == hz {
+            let used_by_other = remaining
+                .iter()
+                .any(|other| prev_cfg.active_hz_map.get(other) == Some(&hz));
+            return !used_by_other;
+        }
+        return false;
+    }
+    // Fallback when activeHzMap didn't record the selection: clear only rates exclusive to target.
+    match target {
+        TargetMode::Quest3 => hz > 180 || (hz > 104 && !remaining.iter().any(|h| h == "questpro")),
+        TargetMode::QuestPro => (hz == 100 || hz == 110 || (120..=180).contains(&hz))
+            && !remaining.iter().any(|h| h == "quest3"),
+        TargetMode::Quest1 => hz == 104,
+    }
+}
+
+pub fn remove_patch_for_target(
     asar_path: &Path,
     adb_path: Option<&str>,
+    target: Option<TargetMode>,
     restart_service: bool,
 ) -> (bool, Vec<String>) {
     logger::log_event(
         "REMOVE",
         &format!(
-            "Starting remove_patch (asar={}, restart={restart_service})",
+            "Starting remove_patch (target={target:?}, asar={}, restart={restart_service})",
             asar_path.display()
         ),
     );
     let mut logs = Vec::new();
     let prev_reg = read_hkcu_remote_headset();
     let prev_hook = read_ui_hook_config();
+
+    if let Some(mode) = target {
+        let mut next_cfg = prev_hook.clone();
+        next_cfg
+            .enabled_headsets
+            .retain(|h| h != mode.as_family());
+        next_cfg.active_hz_map.remove(mode.as_family());
+        if mode == TargetMode::Quest3 {
+            next_cfg.custom_hz = None;
+        }
+
+        // If other headsets are still enabled, uninstall ONLY this headset without touching the others!
+        if !next_cfg.enabled_headsets.is_empty() && prev_hook.hook_exists {
+            let clear_reg = should_clear_global_refresh_rate(
+                prev_reg.refresh_rate,
+                mode,
+                &prev_hook,
+                &next_cfg.enabled_headsets,
+            );
+            if clear_reg {
+                match delete_hkcu_refresh_rate() {
+                    Ok(Some(hz)) => {
+                        logs.push(format!("Cleared RefreshRate override ({hz} Hz) for {}.", mode.display_name()));
+                    }
+                    Ok(None) => {}
+                    Err(e) => logs.push(format!("Warning clearing RefreshRate: {e}")),
+                }
+                next_cfg.active_hz = next_cfg
+                    .enabled_headsets
+                    .iter()
+                    .find_map(|h| next_cfg.active_hz_map.get(h).copied());
+            } else {
+                logs.push("Kept active RefreshRate override because it belongs to another installed headset.".to_string());
+            }
+
+            if next_cfg.headset_family.as_deref() == Some(mode.as_family()) {
+                next_cfg.headset_family = next_cfg.enabled_headsets.first().cloned();
+            }
+
+            if let Err(e) = save_ui_hook_config(&next_cfg) {
+                logs.push(e);
+                logger::log_lines("REMOVE", &logs);
+                return (false, logs);
+            }
+            logs.push(format!(
+                "Disabled {} in Meta Horizon Link UI. Kept other headset patches active: {:?}.",
+                mode.display_name(),
+                next_cfg.enabled_headsets
+            ));
+
+            if mode == TargetMode::Quest3 {
+                if hook::is_watcher_running() {
+                    let (_, wlogs) = stop_watcher_action();
+                    logs.extend(wlogs);
+                }
+                if let Some(msg) = clear_q3_refresh_props(adb_path) {
+                    logs.push(msg);
+                }
+            } else if let Some(msg) = remove_headset_timing_module_if_connected(adb_path, Some(mode)) {
+                logs.push(msg);
+                match reboot_headset_adb(adb_path, None) {
+                    Ok(rmsg) => logs.push(rmsg),
+                    Err(err) => logs.push(format!("Warning: {err}")),
+                }
+            }
+
+            logs.push(format!(
+                "{} patch removed. app.asar and other installed headsets were left untouched.",
+                mode.display_name()
+            ));
+            logger::log_lines("REMOVE", &logs);
+            return (true, logs);
+        }
+    }
+
+    // Full uninstall: either --remove (no target) or removing the last remaining headset.
+    if hook::is_watcher_running() {
+        let (_, wlogs) = stop_watcher_action();
+        logs.extend(wlogs);
+    }
 
     if let Err(e) = write_hkcu_remote_headset(&RemoteHeadsetReg::default()) {
         logger::log_event("REMOVE", &e);
@@ -782,14 +922,7 @@ pub fn remove_patch(
                 }
                 let _ = write_hkcu_remote_headset(&prev_reg);
                 if prev_hook.hook_exists {
-                    let _ = write_ui_hook_files_full(
-                        &prev_hook.extra_rates,
-                        &prev_hook.q3_extra_rates,
-                        prev_hook.custom_hz,
-                        prev_hook.active_hz,
-                        prev_hook.headset_family.as_deref(),
-                        prev_hook.adb_path.as_deref(),
-                    );
+                    let _ = save_ui_hook_config(&prev_hook);
                 }
                 logs.push("Rolled back registry and UI hook because the elevated step did not finish.".to_string());
                 logger::log_lines("REMOVE", &logs);
@@ -803,11 +936,13 @@ pub fn remove_patch(
         logs.push("Removed ovr_timing_hook.dll after OVRService restart.".to_string());
     }
 
-    if let Some(msg) = clear_q3_refresh_props(adb_path) {
-        logs.push(msg);
+    if target.is_none() || target == Some(TargetMode::Quest3) {
+        if let Some(msg) = clear_q3_refresh_props(adb_path) {
+            logs.push(msg);
+        }
     }
 
-    if let Some(msg) = remove_headset_timing_module_if_connected(adb_path) {
+    if let Some(msg) = remove_headset_timing_module_if_connected(adb_path, target) {
         logs.push(msg);
         match reboot_headset_adb(adb_path, None) {
             Ok(rmsg) => logs.push(rmsg),
@@ -933,6 +1068,38 @@ pub fn start_watcher_action() -> (bool, Vec<String>) {
     }
 }
 
+pub fn stop_watcher_action() -> (bool, Vec<String>) {
+    logger::log_event("WATCH", "Stopping auto-inject watcher");
+    if is_admin() {
+        match hook::stop_watcher_direct() {
+            Ok(m) => {
+                logger::log_event("WATCH", &m);
+                (true, vec![m])
+            }
+            Err(e) => {
+                logger::log_event("WATCH", &e);
+                (false, vec![e])
+            }
+        }
+    } else {
+        let ops = ElevatedOps {
+            stop_watch: true,
+            ..Default::default()
+        };
+        match run_elevated_ops(&ops) {
+            Ok(msgs) => {
+                logger::log_lines("WATCH", &msgs);
+                (true, msgs)
+            }
+            Err(err_msg) => {
+                let lines: Vec<String> = err_msg.lines().map(|s| s.to_string()).collect();
+                logger::log_lines("WATCH", &lines);
+                (false, lines)
+            }
+        }
+    }
+}
+
 pub fn set_hz_action(hz: u32, adb_path: Option<&str>) -> (bool, Vec<String>) {
     if !(Q3_MIN_HZ..=Q3_MAX_HZ).contains(&hz) {
         return (
@@ -950,24 +1117,26 @@ pub fn set_hz_action(hz: u32, adb_path: Option<&str>) -> (bool, Vec<String>) {
     }
     logs.push(format!("Set HKCU\\Software\\Oculus\\RemoteHeadset\\RefreshRate = {hz} Hz."));
 
-    let prev = read_ui_hook_config();
-    let custom_hz = if Q3_EXTRA_RATES.contains(&hz) {
-        prev.custom_hz
+    let mut cfg = read_ui_hook_config();
+    cfg.active_hz = Some(hz);
+    let adb_info = detect_adb_headset(adb_path);
+    let fam_opt = if adb_info.connected && adb_info.supported {
+        adb_info.device_code.as_deref().and_then(|c| TargetMode::from_device_code(c)).map(TargetMode::as_family)
+    } else if hz > 180 {
+        Some("quest3")
     } else {
-        Some(hz)
+        cfg.headset_family.as_deref()
     };
-    if let Err(e) = write_ui_hook_files_full(
-        &prev.extra_rates,
-        &prev.q3_extra_rates,
-        custom_hz,
-        Some(hz),
-        prev.headset_family.as_deref(),
-        prev.adb_path.as_deref(),
-    ) {
+    if let Some(fam) = fam_opt {
+        cfg.active_hz_map.insert(fam.to_string(), hz);
+        if fam == "quest3" && !Q3_EXTRA_RATES.contains(&hz) {
+            cfg.custom_hz = Some(hz);
+        }
+    }
+    if let Err(e) = save_ui_hook_config(&cfg) {
         logs.push(format!("Warning updating UI hook config: {e}"));
     }
 
-    let adb_info = detect_adb_headset(adb_path);
     if adb_info.connected && adb_info.supported {
         match apply_headset_refresh_props(adb_path, hz) {
             Ok(m) => logs.push(m),
@@ -1050,6 +1219,37 @@ mod tests {
         assert!(joined.contains("RefreshRate"));
         assert!(joined.contains("-6100 No timing info"));
         assert!(joined.contains("--export-log"));
+    }
+
+    #[test]
+    fn uninstalling_quest3_keeps_quest1_active_rate() {
+        let mut cfg = UiHookConfig {
+            extra_rates: vec![72, 90, 104],
+            qpro_extra_rates: vec![72, 90, 100, 110, 120],
+            q3_extra_rates: vec![144, 165, 200, 207, 240],
+            enabled_headsets: vec!["quest1".to_string(), "quest3".to_string()],
+            custom_hz: Some(215),
+            active_hz: Some(207),
+            active_hz_map: std::collections::BTreeMap::new(),
+            headset_family: Some("quest3".to_string()),
+            adb_path: None,
+            hook_exists: true,
+            hook_path: String::new(),
+            config_path: String::new(),
+        };
+        cfg.active_hz_map.insert("quest1".to_string(), 104);
+        cfg.active_hz_map.insert("quest3".to_string(), 207);
+
+        let rem_q1 = vec!["quest1".to_string()];
+        // If current reg Hz is Quest 1's 104 Hz, removing Quest 3 MUST NOT clear it!
+        assert!(!should_clear_global_refresh_rate(Some(104), TargetMode::Quest3, &cfg, &rem_q1));
+        // If current reg Hz is Quest 3's 207 Hz, removing Quest 3 clears it!
+        assert!(should_clear_global_refresh_rate(Some(207), TargetMode::Quest3, &cfg, &rem_q1));
+        // Removing Quest 1 when Quest 3 is active (207 Hz) MUST NOT clear 207 Hz!
+        let rem_q3 = vec!["quest3".to_string()];
+        assert!(!should_clear_global_refresh_rate(Some(207), TargetMode::Quest1, &cfg, &rem_q3));
+        // Removing the last headset clears any rate.
+        assert!(should_clear_global_refresh_rate(Some(104), TargetMode::Quest1, &cfg, &[]));
     }
 
     #[test]

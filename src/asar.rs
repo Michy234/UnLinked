@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -43,13 +44,14 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
   var regExe = fs.existsSync(sysRegExe) ? sysRegExe : "reg.exe";
 
   var DEFAULT_Q1_RATES = [72, 90, 104];
+  var DEFAULT_QPRO_RATES = [72, 90, 100, 110, 120, 144, 165, 180];
   var DEFAULT_Q3_RATES = [144, 165, 200, 207, 240];
   var SCALING_THRESHOLD_HZ = 207;
   var MIN_HZ = 60;
   var MAX_HZ = 240;
 
   var lastPayloadLog = "";
-  var knownQ3Ids = {};
+  var knownFamilyById = {};
   var lastQ3Id = null;
 
   function logHook(msg) {
@@ -67,23 +69,40 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
     } catch (e) {}
   }
 
-  logHook("hook loaded v4 (universal q1/qpro/q3, regExe=" + regExe + ")");
+  logHook("hook loaded v4.1 (coexisting q1/qpro/q3, regExe=" + regExe + ")");
 
   function readConfig() {
     try {
       var cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
       if (!cfg || typeof cfg !== "object") cfg = {};
       if (!Array.isArray(cfg.extraRates)) cfg.extraRates = DEFAULT_Q1_RATES.slice();
+      if (!Array.isArray(cfg.qproExtraRates)) cfg.qproExtraRates = DEFAULT_QPRO_RATES.slice();
       if (!Array.isArray(cfg.q3ExtraRates)) cfg.q3ExtraRates = DEFAULT_Q3_RATES.slice();
+      if (!cfg.activeHzMap || typeof cfg.activeHzMap !== "object") cfg.activeHzMap = {};
       return cfg;
     } catch (e) {
       return {
         extraRates: DEFAULT_Q1_RATES.slice(),
+        qproExtraRates: DEFAULT_QPRO_RATES.slice(),
         q3ExtraRates: DEFAULT_Q3_RATES.slice(),
+        enabledHeadsets: ["quest1", "questpro", "quest3"],
         activeHz: null,
+        activeHzMap: {},
         customHz: null,
       };
     }
+  }
+
+  function getEnabledHeadsets(cfg) {
+    if (cfg && Array.isArray(cfg.enabledHeadsets)) return cfg.enabledHeadsets;
+    if (cfg && typeof cfg.headsetFamily === "string" && cfg.headsetFamily) {
+      return [cfg.headsetFamily];
+    }
+    return ["quest1", "questpro", "quest3"];
+  }
+
+  function isHeadsetEnabled(cfg, fam) {
+    return getEnabledHeadsets(cfg).indexOf(fam) >= 0;
   }
 
   function writeConfig(cfg) {
@@ -107,14 +126,50 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
     return cfg && typeof cfg.activeHz === "number" ? cfg.activeHz : null;
   }
 
-  function isLikelyQ3(hid, arr) {
-    if (knownQ3Ids[hid]) return true;
-    if (Array.isArray(arr) && arr.some(function (v) { return Number(v) >= 120; })) {
-      knownQ3Ids[hid] = true;
-      lastQ3Id = hid;
-      return true;
+  function classifyHeadset(hid, arr) {
+    var list = Array.isArray(arr) ? arr.map(Number).filter(Number.isFinite) : [];
+    var has80 = list.indexOf(80) >= 0;
+    var has120 = list.indexOf(120) >= 0;
+    var hasQProMarker = list.indexOf(100) >= 0 || list.indexOf(110) >= 0 || list.indexOf(180) >= 0;
+    var hasQ1Marker = list.indexOf(104) >= 0;
+    var maxVal = list.length ? Math.max.apply(null, list) : 72;
+
+    var fam = null;
+    if (hasQProMarker || (has80 && !has120 && maxVal <= 90)) {
+      fam = "questpro";
+    } else if (has120) {
+      fam = "quest3";
+    } else if (hasQ1Marker || maxVal <= 72 || (!has80 && maxVal <= 90)) {
+      fam = "quest1";
+    } else if (knownFamilyById[hid]) {
+      fam = knownFamilyById[hid];
+    } else {
+      fam = "quest1";
     }
-    return false;
+    knownFamilyById[hid] = fam;
+    if (fam === "quest3") lastQ3Id = hid;
+    return fam;
+  }
+
+  function maxHzForFamily(fam) {
+    if (fam === "quest3") return 240;
+    if (fam === "questpro") return 180;
+    return 104;
+  }
+
+  function extrasForFamily(cfg, fam) {
+    if (fam === "quest3") {
+      var q3 = Array.isArray(cfg.q3ExtraRates) ? cfg.q3ExtraRates.slice() : DEFAULT_Q3_RATES.slice();
+      var customHz = typeof cfg.customHz === "number" ? Math.round(cfg.customHz) : null;
+      if (customHz && customHz >= MIN_HZ && customHz <= MAX_HZ && q3.indexOf(customHz) === -1) {
+        q3.push(customHz);
+      }
+      return q3;
+    }
+    if (fam === "questpro") {
+      return Array.isArray(cfg.qproExtraRates) ? cfg.qproExtraRates.slice() : DEFAULT_QPRO_RATES.slice();
+    }
+    return Array.isArray(cfg.extraRates) ? cfg.extraRates.slice() : DEFAULT_Q1_RATES.slice();
   }
 
   function scalingForHz(hz) {
@@ -125,28 +180,31 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
     try {
       if (!payload || typeof payload !== "object") return payload;
       var cfg = readConfig();
+      var enabled = getEnabledHeadsets(cfg);
       var regHz = readRegHz(cfg);
-      var q1Extras = Array.isArray(cfg.extraRates) ? cfg.extraRates.slice() : DEFAULT_Q1_RATES.slice();
-      var q3Extras = Array.isArray(cfg.q3ExtraRates) ? cfg.q3ExtraRates.slice() : DEFAULT_Q3_RATES.slice();
-      var customHz = typeof cfg.customHz === "number" ? Math.round(cfg.customHz) : null;
-      if (customHz && customHz >= MIN_HZ && customHz <= MAX_HZ && q3Extras.indexOf(customHz) === -1) {
-        q3Extras.push(customHz);
-      }
+      var famByHid = {};
 
       if (payload.availableValues && typeof payload.availableValues === "object") {
         Object.keys(payload.availableValues).forEach(function (hid) {
           var arr = Array.isArray(payload.availableValues[hid])
             ? payload.availableValues[hid].slice()
             : [72];
-          var isQ3 = isLikelyQ3(hid, arr);
-          var seen = {};
-          var extras = isQ3 ? q3Extras.slice() : q1Extras.slice();
-          if (typeof regHz === "number" && regHz >= MIN_HZ && regHz <= MAX_HZ) {
-            if (isQ3 || regHz <= 180) extras.push(regHz);
+          var fam = classifyHeadset(hid, arr);
+          famByHid[hid] = fam;
+          if (enabled.indexOf(fam) < 0) return;
+
+          var famMax = maxHzForFamily(fam);
+          var extras = extrasForFamily(cfg, fam);
+          var mapHz = cfg.activeHzMap && typeof cfg.activeHzMap[fam] === "number" ? cfg.activeHzMap[fam] : null;
+          if (mapHz && mapHz >= MIN_HZ && mapHz <= famMax) extras.push(mapHz);
+          if (typeof regHz === "number" && regHz >= MIN_HZ && regHz <= famMax && extras.indexOf(regHz) >= 0) {
+            // Keep selected rate visible if it belongs to this headset's enabled range
           }
+
+          var seen = {};
           arr.concat(extras).forEach(function (v) {
             var n = Number(v);
-            if (Number.isFinite(n) && n >= MIN_HZ && n <= MAX_HZ) {
+            if (Number.isFinite(n) && n >= MIN_HZ && n <= famMax) {
               seen[Math.round(n)] = true;
             }
           });
@@ -156,21 +214,27 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         });
       }
 
-      if (typeof regHz === "number" && regHz >= MIN_HZ && regHz <= MAX_HZ && payload.settings && typeof payload.settings === "object") {
+      if (payload.settings && typeof payload.settings === "object") {
         Object.keys(payload.settings).forEach(function (hid) {
           var avail = payload.availableValues && payload.availableValues[hid];
-          var isQ3 = isLikelyQ3(hid, avail);
-          if (isQ3 || regHz <= 180) {
-            payload.settings[hid] = regHz;
+          var fam = famByHid[hid] || classifyHeadset(hid, avail);
+          if (enabled.indexOf(fam) < 0) return;
+          var famMax = maxHzForFamily(fam);
+          var mapHz = cfg.activeHzMap && typeof cfg.activeHzMap[fam] === "number" ? cfg.activeHzMap[fam] : null;
+          var chosen = (mapHz && mapHz >= MIN_HZ && mapHz <= famMax) ? mapHz : (typeof regHz === "number" && regHz >= MIN_HZ && regHz <= famMax ? regHz : null);
+          if (chosen && (!Array.isArray(avail) || avail.indexOf(chosen) >= 0)) {
+            payload.settings[hid] = chosen;
           }
         });
       }
 
       var sig = JSON.stringify({
+        enabled: enabled,
+        famByHid: famByHid,
         availableValues: payload.availableValues || null,
         settings: payload.settings || null,
         regHz: regHz,
-        customHz: customHz,
+        activeHzMap: cfg.activeHzMap || {},
       });
       if (sig !== lastPayloadLog) {
         lastPayloadLog = sig;
@@ -286,6 +350,8 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       var scaling = scalingForHz(hz);
       logHook("_s requested hz=" + hz + " scaling=" + scaling + (headsetId ? " hid=" + headsetId : "") + (resWidth !== undefined ? " resWidth=" + resWidth : ""));
       var cfg = readConfig();
+      var fam = (headsetId && knownFamilyById[headsetId]) || (hz > 180 ? "quest3" : (cfg.headsetFamily || "quest1"));
+      if (!cfg.activeHzMap || typeof cfg.activeHzMap !== "object") cfg.activeHzMap = {};
       if (hz === 72) {
         try {
           cp.execFileSync(regExe, ["delete", regKey, "/v", "RefreshRate", "/f"], {
@@ -297,15 +363,17 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
           logHook("reg delete RefreshRate err: " + (e && e.message ? e.message : e));
         }
         cfg.activeHz = null;
+        delete cfg.activeHzMap[fam];
       } else {
         cp.execFileSync(
           regExe,
           ["add", regKey, "/v", "RefreshRate", "/t", "REG_DWORD", "/d", String(hz), "/f"],
           { windowsHide: true, timeout: 1500 }
         );
-        logHook("reg add RefreshRate=" + hz + " ok");
+        logHook("reg add RefreshRate=" + hz + " ok (fam=" + fam + ")");
         cfg.activeHz = hz;
-        if (hz > 104 && cfg.headsetFamily === "quest3") {
+        cfg.activeHzMap[fam] = hz;
+        if (fam === "quest3" && isHeadsetEnabled(cfg, "quest3") && hz > 104) {
           var q3Arr = Array.isArray(cfg.q3ExtraRates) ? cfg.q3ExtraRates : DEFAULT_Q3_RATES.slice();
           if (DEFAULT_Q3_RATES.indexOf(hz) === -1) {
             cfg.customHz = hz;
@@ -345,9 +413,15 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
 
   function injectCustomHzWidget() {
     try {
+      var existing = document.getElementById("q3-custom-hz-box");
+      var cfg = readConfig();
+      if (!isHeadsetEnabled(cfg, "quest3")) {
+        if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+        return;
+      }
       var optionsDiv = document.querySelector(".graphics-preferences__modal-refresh-rate-options");
       if (!optionsDiv) return;
-      if (document.getElementById("q3-custom-hz-box")) return;
+      if (existing) return;
 
       var has120Plus = false;
       var radios = optionsDiv.querySelectorAll('input[type="radio"]');
@@ -380,9 +454,9 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       var refBtn = document.querySelector(".graphics-preferences__modal-buttons button");
       var refBtnCs = refBtn ? window.getComputedStyle(refBtn) : null;
 
-      var cfg = readConfig();
-      var regHz = readRegHz(cfg);
-      var initialHz = (typeof cfg.customHz === "number" ? cfg.customHz : (typeof regHz === "number" && regHz > 120 ? regHz : 207));
+      var cfgRead = readConfig();
+      var regHz = readRegHz(cfgRead);
+      var initialHz = (typeof cfgRead.customHz === "number" ? cfgRead.customHz : (typeof regHz === "number" && regHz > 120 ? regHz : 207));
 
       var optCs = window.getComputedStyle(optionsDiv);
       var ml = (optCs && optCs.marginLeft && optCs.marginLeft !== "0px") ? optCs.marginLeft : "16px";
@@ -596,12 +670,18 @@ pub const ASAR_JS_PATCHES: &[JsPatchSpec] = &[
 pub struct UiHookConfig {
     #[serde(rename = "extraRates")]
     pub extra_rates: Vec<u32>,
+    #[serde(rename = "qproExtraRates", default)]
+    pub qpro_extra_rates: Vec<u32>,
     #[serde(rename = "q3ExtraRates", default)]
     pub q3_extra_rates: Vec<u32>,
+    #[serde(rename = "enabledHeadsets", default)]
+    pub enabled_headsets: Vec<String>,
     #[serde(rename = "customHz", default)]
     pub custom_hz: Option<u32>,
     #[serde(rename = "activeHz")]
     pub active_hz: Option<u32>,
+    #[serde(rename = "activeHzMap", default)]
+    pub active_hz_map: BTreeMap<String, u32>,
     #[serde(rename = "headsetFamily", default)]
     pub headset_family: Option<String>,
     #[serde(rename = "adbPath", default)]
@@ -648,19 +728,29 @@ pub fn read_ui_hook_config() -> UiHookConfig {
     let (hook_js, cfg_path) = get_ui_hook_paths();
     let mut cfg = UiHookConfig {
         extra_rates: vec![72, 90, 104],
+        qpro_extra_rates: vec![72, 90, 100, 110, 120, 144, 165, 180],
         q3_extra_rates: vec![144, 165, 200, 207, 240],
+        enabled_headsets: Vec::new(),
         custom_hz: None,
         active_hz: None,
+        active_hz_map: BTreeMap::new(),
         headset_family: None,
         adb_path: None,
         hook_exists: hook_js.is_file(),
         hook_path: hook_js.to_string_lossy().to_string(),
         config_path: cfg_path.to_string_lossy().to_string(),
     };
+    let mut has_enabled_field = false;
     if let Ok(raw) = fs::read_to_string(&cfg_path) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
             if let Some(arr) = val.get("extraRates").and_then(|v| v.as_array()) {
                 cfg.extra_rates = arr
+                    .iter()
+                    .filter_map(|x| x.as_u64().map(|n| n as u32))
+                    .collect();
+            }
+            if let Some(arr) = val.get("qproExtraRates").and_then(|v| v.as_array()) {
+                cfg.qpro_extra_rates = arr
                     .iter()
                     .filter_map(|x| x.as_u64().map(|n| n as u32))
                     .collect();
@@ -670,6 +760,22 @@ pub fn read_ui_hook_config() -> UiHookConfig {
                     .iter()
                     .filter_map(|x| x.as_u64().map(|n| n as u32))
                     .collect();
+            }
+            if let Some(arr) = val.get("enabledHeadsets").and_then(|v| v.as_array()) {
+                has_enabled_field = true;
+                cfg.enabled_headsets = arr
+                    .iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_ascii_lowercase()))
+                    .collect();
+                cfg.enabled_headsets.sort();
+                cfg.enabled_headsets.dedup();
+            }
+            if let Some(map_obj) = val.get("activeHzMap").and_then(|v| v.as_object()) {
+                for (k, v) in map_obj {
+                    if let Some(hz) = v.as_u64() {
+                        cfg.active_hz_map.insert(k.to_ascii_lowercase(), hz as u32);
+                    }
+                }
             }
             cfg.custom_hz = val.get("customHz").and_then(|v| v.as_u64()).map(|n| n as u32);
             cfg.active_hz = val.get("activeHz").and_then(|v| v.as_u64()).map(|n| n as u32);
@@ -683,32 +789,48 @@ pub fn read_ui_hook_config() -> UiHookConfig {
                 .map(|s| s.to_string());
         }
     }
+    // Legacy migration: infer enabledHeadsets if config existed before v4.1.
+    if !has_enabled_field && cfg.hook_exists {
+        if let Some(ref fam) = cfg.headset_family {
+            let f = fam.to_ascii_lowercase();
+            if f == "quest1" || f == "questpro" || f == "quest3" {
+                cfg.enabled_headsets = vec![f];
+            }
+        }
+        if cfg.enabled_headsets.is_empty() {
+            cfg.enabled_headsets = vec!["quest1".to_string(), "questpro".to_string(), "quest3".to_string()];
+        }
+    }
     cfg
 }
 
-pub fn write_ui_hook_files_full(
-    extra_rates: &[u32],
-    q3_extra_rates: &[u32],
-    custom_hz: Option<u32>,
-    active_hz: Option<u32>,
-    headset_family: Option<&str>,
-    adb_path: Option<&str>,
-) -> Result<(), String> {
+pub fn save_ui_hook_config(cfg: &UiHookConfig) -> Result<(), String> {
     let (hook_js, cfg_path) = get_ui_hook_paths();
-    let mut clean: Vec<u32> = extra_rates
+    let mut clean_q1: Vec<u32> = cfg
+        .extra_rates
+        .iter()
+        .copied()
+        .filter(|&r| (60..=104).contains(&r))
+        .collect();
+    clean_q1.sort_unstable();
+    clean_q1.dedup();
+
+    let mut clean_qpro: Vec<u32> = cfg
+        .qpro_extra_rates
         .iter()
         .copied()
         .filter(|&r| (60..=180).contains(&r))
         .collect();
-    clean.sort_unstable();
-    clean.dedup();
+    clean_qpro.sort_unstable();
+    clean_qpro.dedup();
 
-    let mut clean_q3: Vec<u32> = q3_extra_rates
+    let mut clean_q3: Vec<u32> = cfg
+        .q3_extra_rates
         .iter()
         .copied()
         .filter(|&r| (60..=240).contains(&r))
         .collect();
-    if let Some(hz) = custom_hz {
+    if let Some(hz) = cfg.custom_hz {
         if (60..=240).contains(&hz) && !clean_q3.contains(&hz) {
             clean_q3.push(hz);
         }
@@ -716,15 +838,27 @@ pub fn write_ui_hook_files_full(
     clean_q3.sort_unstable();
     clean_q3.dedup();
 
+    let mut enabled: Vec<String> = cfg
+        .enabled_headsets
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| s == "quest1" || s == "questpro" || s == "quest3")
+        .collect();
+    enabled.sort();
+    enabled.dedup();
+
     fs::write(&hook_js, HOOK_JS_SOURCE)
         .map_err(|e| format!("Failed to write {}: {e}", hook_js.display()))?;
     let json_val = serde_json::json!({
-        "extraRates": clean,
+        "extraRates": clean_q1,
+        "qproExtraRates": clean_qpro,
         "q3ExtraRates": clean_q3,
-        "customHz": custom_hz,
-        "activeHz": active_hz,
-        "headsetFamily": headset_family,
-        "adbPath": adb_path,
+        "enabledHeadsets": enabled,
+        "customHz": cfg.custom_hz,
+        "activeHz": cfg.active_hz,
+        "activeHzMap": cfg.active_hz_map,
+        "headsetFamily": cfg.headset_family,
+        "adbPath": cfg.adb_path,
     });
     let serialized = serde_json::to_string_pretty(&json_val)
         .map_err(|e| format!("Failed to serialize UI hook config: {e}"))?;
@@ -738,22 +872,13 @@ pub fn clear_ui_hook_active_hz() -> Result<bool, String> {
     if !cfg_path.is_file() {
         return Ok(false);
     }
-    let cfg = read_ui_hook_config();
-    if cfg.active_hz.is_none() {
+    let mut cfg = read_ui_hook_config();
+    if cfg.active_hz.is_none() && cfg.active_hz_map.is_empty() {
         return Ok(false);
     }
-    let json_val = serde_json::json!({
-        "extraRates": cfg.extra_rates,
-        "q3ExtraRates": cfg.q3_extra_rates,
-        "customHz": cfg.custom_hz,
-        "activeHz": Value::Null,
-        "headsetFamily": cfg.headset_family,
-        "adbPath": cfg.adb_path,
-    });
-    let serialized = serde_json::to_string_pretty(&json_val)
-        .map_err(|e| format!("Failed to serialize UI hook config: {e}"))?;
-    fs::write(&cfg_path, serialized)
-        .map_err(|e| format!("Failed to update {}: {e}", cfg_path.display()))?;
+    cfg.active_hz = None;
+    cfg.active_hz_map.clear();
+    save_ui_hook_config(&cfg)?;
     Ok(true)
 }
 
@@ -1351,6 +1476,9 @@ mod tests {
         assert!(HOOK_JS_SOURCE.contains("device:eureka"));
         assert!(HOOK_JS_SOURCE.contains("q3-custom-hz-box"));
         assert!(HOOK_JS_SOURCE.contains("optCs.marginLeft"));
+        assert!(HOOK_JS_SOURCE.contains("enabledHeadsets"));
+        assert!(HOOK_JS_SOURCE.contains("classifyHeadset"));
+        assert!(HOOK_JS_SOURCE.contains("activeHzMap"));
         assert!(HOOK_JS_SOURCE.contains("Custom Hz"));
         assert_eq!(
             HOOK_JS_SOURCE.matches('{').count(),

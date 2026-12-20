@@ -22,7 +22,7 @@ use diagnostics::{diagnose_latest_log, format_diagnose_report};
 use gui::launch_native_gui;
 use ops::{
     fix_link_wont_launch, format_status_report, inject_hook_action, install_patch_for_target,
-    remove_patch, reset_hz_action, set_hz_action,
+    remove_patch_for_target, reset_hz_action, set_hz_action, stop_watcher_action,
 };
 use win32::{
     detach_own_console_if_gui, disable_std_handle_inheritance, execute_elevated_ops_direct,
@@ -43,6 +43,7 @@ struct CliArgs {
     export_log_path: Option<String>,
     inject: bool,
     watch: bool,
+    stop_watch: bool,
     set_hz: Option<u32>,
     reset_hz: bool,
     target: Option<TargetMode>,
@@ -67,6 +68,7 @@ impl CliArgs {
             || self.export_log
             || self.inject
             || self.watch
+            || self.stop_watch
             || self.set_hz.is_some()
             || self.reset_hz
     }
@@ -91,6 +93,7 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
         export_log_path: None,
         inject: false,
         watch: false,
+        stop_watch: false,
         set_hz: None,
         reset_hz: false,
         target: None,
@@ -127,6 +130,7 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
             }
             "--inject" => args.inject = true,
             "--watch" => args.watch = true,
+            "--stop-watch" => args.stop_watch = true,
             "--reset-hz" => args.reset_hz = true,
             "--set-hz" => {
                 let raw_hz = parse_str_flag("--set-hz", next())?;
@@ -199,6 +203,7 @@ OPTIONS:
       --remove           Remove the patch, hook DLL, app.asar.bak restore, and overrides (also accepts --reset)
       --inject           Extract and inject ovr_timing_hook.dll into OVRServer_x64.exe (Quest 3 >120 Hz)
       --watch            Run elevated background watcher that auto-injects ovr_timing_hook.dll on OVRServer restarts
+      --stop-watch       Stop the running auto-inject watcher
       --set-hz <HZ>      Set RefreshRate ({Q3_MIN_HZ}-{Q3_MAX_HZ}) and sync Quest 3 ADB props (auto scaling >207 Hz)
       --reset-hz         Clear RefreshRate override and reset Quest 3 ADB scaling props
       --fix-launch       Fix Meta Horizon Link failing to launch (clears RefreshRate and restarts OVRService)
@@ -298,6 +303,14 @@ fn main() {
         return;
     }
 
+    if args.stop_watch {
+        let (ok, msgs) = stop_watcher_action();
+        for m in msgs {
+            println!("{m}");
+        }
+        process::exit(if ok { 0 } else { 1 });
+    }
+
     if args.inject {
         let (ok, msgs) = inject_hook_action();
         for m in msgs {
@@ -369,7 +382,12 @@ fn main() {
     }
 
     if args.remove {
-        let (ok, msgs) = remove_patch(&asar_path, args.adb.as_deref(), !args.no_restart);
+        let (ok, msgs) = remove_patch_for_target(
+            &asar_path,
+            args.adb.as_deref(),
+            args.target,
+            !args.no_restart,
+        );
         for m in msgs {
             println!("{m}");
         }
@@ -419,6 +437,7 @@ mod tests {
 
         assert!(parse_args(&["--inject".to_string()]).unwrap().has_any_action());
         assert!(parse_args(&["--watch".to_string()]).unwrap().has_any_action());
+        assert!(parse_args(&["--stop-watch".to_string()]).unwrap().has_any_action());
         assert!(parse_args(&["--reset-hz".to_string()]).unwrap().has_any_action());
         assert_eq!(parse_args(&["--set-hz".to_string(), "207".to_string()]).unwrap().set_hz, Some(207));
         assert!(parse_args(&["--set-hz".to_string(), "300".to_string()]).is_err());

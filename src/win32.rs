@@ -63,6 +63,8 @@ pub struct ElevatedOps {
     pub restart_service: bool,
     #[serde(default)]
     pub inject_hook: bool,
+    #[serde(default)]
+    pub stop_watch: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -574,6 +576,16 @@ pub fn execute_elevated_ops_direct(ops: &ElevatedOps) -> ElevatedResult {
 
     if ops.restart_service {
         match restart_or_start_ovr_service() {
+            Ok(m) => messages.push(m),
+            Err(e) => {
+                messages.push(e);
+                return ElevatedResult { ok: false, messages };
+            }
+        }
+    }
+
+    if ops.stop_watch {
+        match crate::hook::stop_watcher_direct() {
             Ok(m) => messages.push(m),
             Err(e) => {
                 messages.push(e);

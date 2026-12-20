@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use crate::capnp::{build_magisk_module_zip, extend_xrs_hmdconfig};
 use crate::config::{
-    supported_headset_info, unsupported_headset_name, Q1_MODULE_ZIP, Q3_MAX_HZ, Q3_MIN_HZ,
-    Q3_SCALING_THRESHOLD_HZ,
+    supported_headset_info, unsupported_headset_name, TargetMode, Q1_MODULE_ZIP, Q3_MAX_HZ,
+    Q3_MIN_HZ, Q3_SCALING_THRESHOLD_HZ,
 };
 use crate::logger;
 use crate::win32::{random_hex_token, CREATE_NO_WINDOW};
@@ -911,16 +911,25 @@ pub fn clear_q3_refresh_props(adb_override: Option<&str>) -> Option<String> {
     }
 }
 
-pub fn remove_headset_timing_module_if_connected(adb_override: Option<&str>) -> Option<String> {
+pub fn remove_headset_timing_module_if_connected(
+    adb_override: Option<&str>,
+    target: Option<TargetMode>,
+) -> Option<String> {
     let info = detect_adb_headset(adb_override);
     if !info.connected || !info.supported || !info.root_available {
         return None;
     }
+    let dev_code = info.device_code.as_deref()?;
+    if let Some(t) = target {
+        if TargetMode::from_device_code(dev_code) != Some(t) {
+            return None;
+        }
+    }
     let adb = PathBuf::from(info.adb_path.as_deref()?);
     let serial = info.serial.as_deref()?;
-    let (mod_id, mod_path) = match info.device_code.as_deref() {
-        Some("monterey") => ("q1_link_104hz", "/data/adb/modules/q1_link_104hz"),
-        Some("seacliff") => ("qpro_link_oc", "/data/adb/modules/qpro_link_oc"),
+    let (mod_id, mod_path) = match dev_code {
+        "monterey" => ("q1_link_104hz", "/data/adb/modules/q1_link_104hz"),
+        "seacliff" => ("qpro_link_oc", "/data/adb/modules/qpro_link_oc"),
         _ => return None,
     };
     let rm_script = format!(

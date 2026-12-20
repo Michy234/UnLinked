@@ -16,7 +16,8 @@ use crate::diagnostics::{diagnose_latest_log, DiagnoseReport};
 use crate::logger::export_support_log;
 use crate::ops::{
     fix_link_wont_launch, get_full_status, inject_hook_action, install_headset_timing_module,
-    install_patch_for_target, remove_patch, start_watcher_action, FullStatus,
+    install_patch_for_target, remove_patch_for_target, start_watcher_action, stop_watcher_action,
+    FullStatus,
 };
 use crate::win32::{open_url_in_browser, reveal_file_in_explorer};
 
@@ -472,10 +473,14 @@ impl UnLinkedApp {
 
         ui.add_space(8.0);
 
-        let (patch_dot, patch_text) = match &self.status {
-            None => (TEXT_DIM, "Checking..."),
-            Some(st) if st.patch_installed => (OK_GREEN, "Patch installed"),
-            Some(_) => (TEXT_DIM, "Patch not installed"),
+        let (patch_dot, patch_text) = match (&self.status, self.selected_mode) {
+            (None, _) => (TEXT_DIM, "Checking...".to_string()),
+            (Some(st), Some(mode)) if st.is_mode_installed(mode) => {
+                (OK_GREEN, format!("{} installed", mode.display_name()))
+            }
+            (Some(_), Some(mode)) => (TEXT_DIM, format!("{} not installed", mode.display_name())),
+            (Some(st), None) if st.patch_installed => (OK_GREEN, "Patch installed".to_string()),
+            (Some(_), None) => (TEXT_DIM, "Patch not installed".to_string()),
         };
         let (svc_dot, svc_text) = match &self.status {
             None => (TEXT_DIM, "OVRService ...".to_string()),
@@ -621,7 +626,11 @@ impl UnLinkedApp {
 
         for (mode, title, badge, required, optional) in cards {
             let is_detected = detected_mode == Some(*mode);
-            if mode_picker_card(ui, title, badge, is_detected, required, optional) {
+            let is_installed = self
+                .status
+                .as_ref()
+                .is_some_and(|st| st.is_mode_installed(*mode));
+            if mode_picker_card(ui, title, badge, is_detected, is_installed, required, optional) {
                 self.selected_mode = Some(*mode);
                 self.result = None;
                 let extra = if self.show_diagnostics { DIAG_EXTRA_H } else { 0.0 };
@@ -669,8 +678,12 @@ impl UnLinkedApp {
     }
 
     fn render_primary_action(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        let patch_installed = self.status.as_ref().is_some_and(|s| s.patch_installed);
         let selected_mode = self.selected_mode;
+        let patch_installed = match (&self.status, selected_mode) {
+            (Some(s), Some(mode)) => s.is_mode_installed(mode),
+            (Some(s), None) => s.patch_installed,
+            (None, _) => false,
+        };
         let gate = evaluate_install_gate_for_mode(
             self.status.as_ref().map(|s| &s.adb),
             selected_mode,
@@ -707,13 +720,10 @@ impl UnLinkedApp {
             BusyKind::Idle | BusyKind::Refreshing | BusyKind::Diagnosing | BusyKind::ExportingLog => {
                 let can_act = !self.is_busy();
                 if patch_installed {
-                    (
-                        "Uninstall Patch".to_string(),
-                        UNINSTALL_PALETTE,
-                        can_act,
-                        false,
-                        None,
-                    )
+                    let lbl = selected_mode
+                        .map(|m| format!("Uninstall {} Patch", m.display_name()))
+                        .unwrap_or_else(|| "Uninstall Patch".to_string());
+                    (lbl, UNINSTALL_PALETTE, can_act, false, None)
                 } else {
                     let allowed = can_act && gate.allowed;
                     let tip = if !gate.allowed && !gate.reason.is_empty() {
@@ -721,7 +731,10 @@ impl UnLinkedApp {
                     } else {
                         None
                     };
-                    ("Install Patch".to_string(), INSTALL_PALETTE, allowed, false, tip)
+                    let lbl = selected_mode
+                        .map(|m| format!("Install {} Patch", m.display_name()))
+                        .unwrap_or_else(|| "Install Patch".to_string());
+                    (lbl, INSTALL_PALETTE, allowed, false, tip)
                 }
             }
         };
@@ -734,12 +747,13 @@ impl UnLinkedApp {
         };
         if resp.clicked() {
             if patch_installed {
+                let mode_copy = selected_mode;
                 self.spawn_action(
                     ctx,
                     "Uninstall Patch",
                     "Uninstalling patch...",
                     true,
-                    |asar, adb| remove_patch(asar, adb, true),
+                    move |asar, adb| remove_patch_for_target(asar, adb, mode_copy, true),
                 );
             } else {
                 let mode_copy = selected_mode;
@@ -768,6 +782,7 @@ impl UnLinkedApp {
         let can_act = !self.is_busy();
         let mut do_inject = false;
         let mut do_watch = false;
+        let mut do_stop_watch = false;
 
         let (border, dot, title, title_col, body, watcher_running) = match self.status.as_ref().map(|s| &s.hook) {
             None => (
@@ -839,12 +854,11 @@ impl UnLinkedApp {
                     do_inject = true;
                 }
                 ui.add_space(6.0);
-                let w_label = if watcher_running {
-                    "Watcher active"
-                } else {
-                    "Start Watcher"
-                };
-                if compact_ghost_button(ui, w_label, can_act && !watcher_running).clicked() {
+                if watcher_running {
+                    if compact_ghost_button(ui, "Stop Watcher", can_act).clicked() {
+                        do_stop_watch = true;
+                    }
+                } else if compact_ghost_button(ui, "Start Watcher", can_act).clicked() {
                     do_watch = true;
                 }
             });
@@ -857,6 +871,14 @@ impl UnLinkedApp {
                 "Injecting ovr_timing_hook.dll...",
                 false,
                 |_, _| inject_hook_action(),
+            );
+        } else if do_stop_watch {
+            self.spawn_action(
+                ctx,
+                "Stop Auto-Inject Watcher",
+                "Stopping watcher...",
+                false,
+                |_, _| stop_watcher_action(),
             );
         } else if do_watch {
             self.spawn_action(
@@ -1547,6 +1569,33 @@ impl eframe::App for UnLinkedApp {
                             if mode == TargetMode::Quest3 {
                                 ui.add_space(10.0);
                                 self.render_q3_hook_strip(ctx, ui);
+                            } else if self.status.as_ref().is_some_and(|s| s.hook.watcher_running) {
+                                ui.add_space(10.0);
+                                let mut stop_now = false;
+                                card_frame(BORDER).show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        paint_status_dot(ui, OK_GREEN);
+                                        ui.label(
+                                            RichText::new("Auto-inject watcher is running")
+                                                .size(11.5)
+                                                .color(TEXT_MUTED),
+                                        );
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if compact_ghost_button(ui, "Stop Watcher", !self.is_busy()).clicked() {
+                                                stop_now = true;
+                                            }
+                                        });
+                                    });
+                                });
+                                if stop_now {
+                                    self.spawn_action(
+                                        ctx,
+                                        "Stop Auto-Inject Watcher",
+                                        "Stopping watcher...",
+                                        false,
+                                        |_, _| stop_watcher_action(),
+                                    );
+                                }
                             }
                         } else {
                             self.render_mode_picker(ctx, ui);
@@ -1563,10 +1612,17 @@ fn mode_picker_card(
     title: &str,
     rate_badge: &str,
     detected: bool,
+    installed: bool,
     required: &[&str],
     optional: &[&str],
 ) -> bool {
-    let border_col = if detected { OK_GREEN } else { BORDER };
+    let border_col = if detected {
+        OK_GREEN
+    } else if installed {
+        INSTALL_PALETTE.border
+    } else {
+        BORDER
+    };
     let frame = egui::Frame::new()
         .fill(PANEL_BG)
         .stroke(Stroke::new(1.0_f32, border_col))
@@ -1581,7 +1637,14 @@ fn mode_picker_card(
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if detected {
                     ui.label(RichText::new("Detected").size(10.5).strong().color(OK_TEXT));
-                } else {
+                }
+                if installed {
+                    if detected {
+                        ui.add_space(8.0);
+                    }
+                    ui.label(RichText::new("Installed").size(10.5).strong().color(ACCENT_BLUE));
+                }
+                if !detected && !installed {
                     ui.label(RichText::new("Select \u{2192}").size(11.0).color(TEXT_DIM));
                 }
             });

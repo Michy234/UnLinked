@@ -25,9 +25,9 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::Threading::{
     CreateRemoteThread, GetCurrentProcess, GetExitCodeProcess, GetExitCodeThread, OpenProcess,
-    OpenProcessToken, WaitForSingleObject, INFINITE, PROCESS_CREATE_THREAD,
-    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_OPERATION,
-    PROCESS_VM_READ, PROCESS_VM_WRITE,
+    OpenProcessToken, TerminateProcess, WaitForSingleObject, INFINITE, PROCESS_CREATE_THREAD,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -409,6 +409,41 @@ pub fn spawn_elevated_watcher() -> Result<String, String> {
         }
     }
     Ok("Launched auto-inject watcher.".to_string())
+}
+
+pub fn stop_watcher_direct() -> Result<String, String> {
+    let p = watcher_pid_path();
+    let Ok(raw) = fs::read_to_string(&p) else {
+        return Ok("Auto-inject watcher is not running.".to_string());
+    };
+    let Ok(pid) = raw.trim().parse::<u32>() else {
+        let _ = fs::remove_file(&p);
+        return Ok("Cleaned up stale watcher PID file.".to_string());
+    };
+    if !is_pid_alive(pid) {
+        let _ = fs::remove_file(&p);
+        return Ok("Auto-inject watcher was already stopped (removed stale PID file).".to_string());
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            let err = GetLastError();
+            return Err(format!(
+                "Cannot open watcher process PID {pid} to stop it (err={err}). Administrator rights required."
+            ));
+        }
+        let ok = TerminateProcess(h, 0);
+        let err = GetLastError();
+        if ok != 0 {
+            let _ = WaitForSingleObject(h, 3000);
+        }
+        CloseHandle(h);
+        if ok == 0 {
+            return Err(format!("TerminateProcess({pid}) failed (err={err})."));
+        }
+    }
+    let _ = fs::remove_file(&p);
+    Ok(format!("Stopped auto-inject watcher (PID {pid})."))
 }
 
 pub fn run_watch_loop() {
