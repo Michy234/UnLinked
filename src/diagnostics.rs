@@ -233,6 +233,11 @@ fn list_sorted_logs(dir: &PathBuf, prefix: &str, suffix: &str) -> Vec<(PathBuf, 
     files
 }
 
+fn is_breakpad_dump_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".dmp") || lower.ends_with(".dmp.processed")
+}
+
 fn collect_breakpad_dumps() -> (usize, Vec<String>) {
     let dump_dir = get_oculus_local_dir().join("OVRServerBreakpad");
     let Ok(entries) = fs::read_dir(&dump_dir) else {
@@ -246,9 +251,9 @@ fn collect_breakpad_dumps() -> (usize, Vec<String>) {
     for entry in entries.flatten() {
         let p = entry.path();
         let is_dmp = p
-            .extension()
+            .file_name()
             .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("dmp"));
+            .is_some_and(is_breakpad_dump_name);
         if !is_dmp || !p.is_file() {
             continue;
         }
@@ -355,6 +360,7 @@ pub fn collect_recent_service_and_client_excerpts() -> LogExcerpts {
                         line.contains("{!ERROR!}")
                             || line.contains("No timing info")
                             || line.contains("FPSSettingsController")
+                            || line.contains("RenderResolutionController")
                             || line.contains("ScalabilityManager")
                             || line.contains("Starting streaming session")
                             || line.contains("restart_service")
@@ -402,6 +408,25 @@ pub fn collect_recent_service_and_client_excerpts() -> LogExcerpts {
         service_excerpt_file,
         client_tail,
         client_tail_file,
+    }
+}
+
+pub fn apply_crash_dump_finding(rep: &mut DiagnoseReport) {
+    if rep.recent_crash_dumps > 0 && rep.timing_abort_rates.is_empty() {
+        let msg = format!(
+            "CRASH DETECTED: Found {} recent OVRServer crash dump(s) in OVRServerBreakpad. On Quest 1 / Quest Pro with a custom refresh rate (>72 Hz), leaving Rendering Resolution on Automatic (0) triggers an out-of-bounds crash in RemoteHeadset_v55.dll / RemoteHeadset.dll. Click 'Link won't launch? Repair', re-apply the latest UnLinked patch (which locks Automatic resolution to a fixed width on custom Hz), and verify the headset timing module is active.",
+            rep.recent_crash_dumps
+        );
+        if rep.windows.is_empty()
+            && rep
+                .findings
+                .iter()
+                .all(|f| f.starts_with("No completed 60s XRStreaming telemetry window"))
+        {
+            rep.findings = vec![msg];
+        } else {
+            rep.findings.insert(0, msg);
+        }
     }
 }
 
@@ -494,6 +519,7 @@ pub fn diagnose_latest_log() -> DiagnoseReport {
         &latest_log_name,
     );
     rep.recent_crash_dumps = recent_crash_dumps;
+    apply_crash_dump_finding(&mut rep);
     rep
 }
 
@@ -612,5 +638,21 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         assert_eq!(rates, vec![104]);
         assert_eq!(fname, "Service_latin1.txt");
+    }
+
+    #[test]
+    fn adds_crash_detected_finding_when_dumps_exist_without_timing_aborts() {
+        let mut rep = analyze_log_text("Service_crash.txt", "", &[], "");
+        rep.recent_crash_dumps = 2;
+        apply_crash_dump_finding(&mut rep);
+        assert_eq!(rep.findings.len(), 1);
+        let msg = &rep.findings[0];
+        assert!(msg.contains("CRASH DETECTED"), "{msg}");
+        assert!(msg.contains("RemoteHeadset_v55.dll"), "{msg}");
+        assert!(msg.contains("Automatic (0)"), "{msg}");
+        assert!(is_breakpad_dump_name("abc.dmp"));
+        assert!(is_breakpad_dump_name("abc.dmp.processed"));
+        assert!(is_breakpad_dump_name("ABC.DMP.PROCESSED"));
+        assert!(!is_breakpad_dump_name("abc.txt"));
     }
 }

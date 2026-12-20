@@ -167,14 +167,14 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
     }
   }
 
-  window._s = async function (fps, _headsetId) {
+  window._s = async function (fps, _headsetId, resWidth) {
     try {
       var hz = Math.round(Number(fps));
       if (!Number.isFinite(hz) || hz < 60 || hz > 180) {
         logHook("_s ignored invalid fps=" + String(fps));
         return;
       }
-      logHook("_s requested hz=" + hz);
+      logHook("_s requested hz=" + hz + (resWidth !== undefined ? " resWidth=" + resWidth : ""));
       var cfg = readConfig();
       if (hz === 72) {
         try {
@@ -217,10 +217,16 @@ pub struct JsPatchSpec {
     pub new_bytes: &'static [u8],
 }
 
-const CONFIRM_SAVE_NEW: &[u8] = concat!(
+const CONFIRM_SAVE_PREV_V2: &[u8] = concat!(
     r#"d=0;"#,
     "                                                                                                                                                                     ",
-    r#"try{a.length>1&&t!==i&&(this.setState({loading:!0}),top._s&&await _s(i,e.id),await(0,m.default)("/hardware/set_fps_settings",{headsetId:e.id,fps:i}).catch(()=>{}),s=!0)"#
+    r#"try{a.length>1&&t!==i&&(this.setState({loading:!0}),top._s&&await _s(i,e.id),await(0,m.default)("/hardware/set_fps_settings",{headsetId:e.id,fps:i}).catch(()=>{}),s=!0),n!==r&&(this.setState({loading:!0}),await(0,u.setRenderResolution)(e.id,r),s=!0)"#
+).as_bytes();
+
+const CONFIRM_SAVE_NEW: &[u8] = concat!(
+    r#"d=0;"#,
+    "                                                                                                                              ",
+    r#"try{const _r=r||(i===72?0:l[0]||2880);a.length>1&&t!==i&&(this.setState({loading:!0}),top._s&&await _s(i,e.id,_r),await(0,m.default)("/hardware/set_fps_settings",{headsetId:e.id,fps:i}).catch(()=>{}),s=!0),n!==_r&&(this.setState({loading:!0}),await(0,u.setRenderResolution)(e.id,_r),s=!0)"#
 ).as_bytes();
 
 pub const ASAR_JS_PATCHES: &[JsPatchSpec] = &[
@@ -234,10 +240,11 @@ pub const ASAR_JS_PATCHES: &[JsPatchSpec] = &[
     },
     JsPatchSpec {
         id: "confirm_save_hook",
-        label: "Sync UI refresh-rate selection to registry & ignore IPC error on custom Hz",
+        label: "Sync UI refresh-rate selection to registry, convert Automatic resolution to fixed width on custom Hz & ignore IPC error",
         old_variants: &[
-            br#"d=(0,p.logInfo)("Skyline",{selected_refresh_rate:i,selected_render_resolution:`${l[0]}x${l[1]}`,is_automatic_resolution:this._isAutomaticResolution(),type:"oculus_skyline_devices_set_advanced_gpp_settings"});try{a.length>2&&t!==i&&(this.setState({loading:!0}),await(0,m.default)("/hardware/set_fps_settings",{headsetId:e.id,fps:i}),s=!0)"#,
-            br#"d=(0,p.logInfo)("Skyline",{selected_refresh_rate:i,selected_render_resolution:`${l[0]}x${l[1]}`,is_automatic_resolution:this._isAutomaticResolution(),type:"oculus_skyline_devices_set_advanced_gpp_settings"});try{a.length>1&&t!==i&&(this.setState({loading:!0}),await(0,m.default)("/hardware/set_fps_settings",{headsetId:e.id,fps:i}),s=!0)"#,
+            br#"d=(0,p.logInfo)("Skyline",{selected_refresh_rate:i,selected_render_resolution:`${l[0]}x${l[1]}`,is_automatic_resolution:this._isAutomaticResolution(),type:"oculus_skyline_devices_set_advanced_gpp_settings"});try{a.length>2&&t!==i&&(this.setState({loading:!0}),await(0,m.default)("/hardware/set_fps_settings",{headsetId:e.id,fps:i}),s=!0),n!==r&&(this.setState({loading:!0}),await(0,u.setRenderResolution)(e.id,r),s=!0)"#,
+            br#"d=(0,p.logInfo)("Skyline",{selected_refresh_rate:i,selected_render_resolution:`${l[0]}x${l[1]}`,is_automatic_resolution:this._isAutomaticResolution(),type:"oculus_skyline_devices_set_advanced_gpp_settings"});try{a.length>1&&t!==i&&(this.setState({loading:!0}),await(0,m.default)("/hardware/set_fps_settings",{headsetId:e.id,fps:i}),s=!0),n!==r&&(this.setState({loading:!0}),await(0,u.setRenderResolution)(e.id,r),s=!0)"#,
+            CONFIRM_SAVE_PREV_V2,
         ],
         new_bytes: CONFIRM_SAVE_NEW,
     },
@@ -974,5 +981,22 @@ mod tests {
         let bytes = patched.unwrap();
         assert_eq!(bytes.len(), raw.len());
         assert!(std::str::from_utf8(&bytes).unwrap().contains(HTML_HOOK_SNIPPET));
+    }
+
+    #[test]
+    fn confirm_save_hook_upgrades_stock_and_prev_v2_safely() {
+        let spec = ASAR_JS_PATCHES
+            .iter()
+            .find(|s| s.id == "confirm_save_hook")
+            .expect("confirm_save_hook must exist");
+        assert_eq!(spec.old_variants.len(), 3);
+        let new_str = std::str::from_utf8(spec.new_bytes).unwrap();
+        assert!(new_str.contains("const _r=r||(i===72?0:l[0]||2880);"));
+        assert!(new_str.contains("_s(i,e.id,_r)"));
+        assert!(new_str.contains("setRenderResolution)(e.id,_r)"));
+        assert_eq!(new_str.len(), 418);
+        for &old_b in spec.old_variants {
+            assert_eq!(old_b.len(), 418);
+        }
     }
 }

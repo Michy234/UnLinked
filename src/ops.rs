@@ -3,7 +3,8 @@ use std::path::Path;
 
 use crate::adb::{
     deploy_q1_timing_module, deploy_qpro_timing_module, detect_adb_headset,
-    enable_all_refresh_rates_adb, remove_headset_timing_module_if_connected, AdbStatus,
+    enable_all_refresh_rates_adb, reboot_headset_adb, remove_headset_timing_module_if_connected,
+    AdbStatus,
 };
 use crate::asar::{
     check_asar_status, read_ui_hook_config, remove_ui_hook_files, write_ui_hook_files,
@@ -191,9 +192,13 @@ pub fn install_headset_timing_module(adb_path: Option<&str>) -> (bool, Vec<Strin
                 return (true, vec![msg]);
             }
             if adb_info.timing_module_pending_reboot {
-                let msg = "ACTION REQUIRED ON HEADSET: Timing module q1_link_104hz is staged in Magisk. Reboot your Quest 1 to activate it before selecting 90/104 Hz.".to_string();
-                logger::log_event("MODULE", &msg);
-                return (true, vec![msg]);
+                logs.push("Timing module q1_link_104hz is staged in Magisk; rebooting headset automatically to activate it.".to_string());
+                match reboot_headset_adb(adb_info.adb_path.as_deref(), adb_info.serial.as_deref()) {
+                    Ok(m) => logs.push(m),
+                    Err(e) => logs.push(format!("ACTION REQUIRED ON HEADSET: {e}")),
+                }
+                logger::log_lines("MODULE", &logs);
+                return (true, logs);
             }
             deploy_q1_timing_module(adb_path)
         }
@@ -212,9 +217,13 @@ pub fn install_headset_timing_module(adb_path: Option<&str>) -> (bool, Vec<Strin
                 return (true, vec![msg]);
             }
             if adb_info.timing_module_pending_reboot {
-                let msg = "ACTION REQUIRED ON HEADSET: Timing module qpro_link_oc is staged in Magisk. Reboot your Quest Pro to activate it before selecting >90 Hz.".to_string();
-                logger::log_event("MODULE", &msg);
-                return (true, vec![msg]);
+                logs.push("Timing module qpro_link_oc is staged in Magisk; rebooting headset automatically to activate it.".to_string());
+                match reboot_headset_adb(adb_info.adb_path.as_deref(), adb_info.serial.as_deref()) {
+                    Ok(m) => logs.push(m),
+                    Err(e) => logs.push(format!("ACTION REQUIRED ON HEADSET: {e}")),
+                }
+                logger::log_lines("MODULE", &logs);
+                return (true, logs);
             }
             deploy_qpro_timing_module(adb_path)
         }
@@ -233,7 +242,10 @@ pub fn install_headset_timing_module(adb_path: Option<&str>) -> (bool, Vec<Strin
                 Err(e) => logs.push(format!("Warning: {e}")),
             }
             if deploy.installed_automatically {
-                logs.push("Reboot your headset once BEFORE selecting a refresh rate above 72 Hz inside Meta Horizon Link.".to_string());
+                match reboot_headset_adb(adb_info.adb_path.as_deref(), adb_info.serial.as_deref()) {
+                    Ok(m) => logs.push(m),
+                    Err(e) => logs.push(format!("ACTION REQUIRED ON HEADSET: {e}")),
+                }
             }
             logger::log_lines("MODULE", &logs);
             (true, logs)
@@ -340,9 +352,8 @@ pub fn install_patch(
                     logs.push("Quest 1 timing module (q1_link_104hz) is already active.".to_string());
                 } else if adb_info.timing_module_pending_reboot {
                     logs.push(
-                        "ACTION REQUIRED ON HEADSET: Timing module q1_link_104hz is staged in Magisk; reboot your headset to activate it before selecting >72 Hz.".to_string(),
+                        "Timing module q1_link_104hz is staged in Magisk and will be activated by rebooting the headset at the end of the patch.".to_string(),
                     );
-                    manual_module_required = true;
                     needs_reboot = true;
                 } else {
                     match deploy_q1_timing_module(adb_path) {
@@ -369,9 +380,8 @@ pub fn install_patch(
                     logs.push("Quest Pro timing module (qpro_link_oc) is already active.".to_string());
                 } else if adb_info.timing_module_pending_reboot {
                     logs.push(
-                        "ACTION REQUIRED ON HEADSET: Timing module qpro_link_oc is staged in Magisk; reboot your headset to activate it before selecting >72 Hz.".to_string(),
+                        "Timing module qpro_link_oc is staged in Magisk and will be activated by rebooting the headset at the end of the patch.".to_string(),
                     );
-                    manual_module_required = true;
                     needs_reboot = true;
                 } else {
                     match deploy_qpro_timing_module(adb_path) {
@@ -472,9 +482,20 @@ pub fn install_patch(
             "PC patch installed, but finish installing and rebooting the headset timing module in Magisk before selecting >72 Hz.".to_string(),
         );
     } else if needs_reboot {
-        logs.push(
-            "Done. Reboot your headset once BEFORE selecting a refresh rate above 72 Hz inside Meta Horizon Link -> Devices -> Graphics Preferences.".to_string(),
-        );
+        match reboot_headset_adb(adb_info.adb_path.as_deref(), adb_info.serial.as_deref()) {
+            Ok(msg) => {
+                logs.push(msg);
+                logs.push(
+                    "Done. Wait for your headset to finish rebooting, then open Meta Horizon Link -> Devices -> Graphics Preferences to pick your refresh rate.".to_string(),
+                );
+            }
+            Err(err) => {
+                logs.push(format!("ACTION REQUIRED ON HEADSET: {err}"));
+                logs.push(
+                    "PC patch installed. Reboot your headset manually BEFORE selecting a refresh rate above 72 Hz inside Meta Horizon Link -> Devices -> Graphics Preferences.".to_string(),
+                );
+            }
+        }
     } else if offline_adb {
         logs.push(
             "PC patch installed. Connect your headset over USB and verify the timing module is active before selecting >72 Hz.".to_string(),
@@ -566,6 +587,10 @@ pub fn remove_patch(
 
     if let Some(msg) = remove_headset_timing_module_if_connected(adb_path) {
         logs.push(msg);
+        match reboot_headset_adb(adb_path, None) {
+            Ok(rmsg) => logs.push(rmsg),
+            Err(err) => logs.push(format!("Warning: {err}")),
+        }
     }
 
     logs.push("Patch removed. Meta Horizon Link is back to stock.".to_string());
@@ -576,12 +601,13 @@ pub fn remove_patch(
 pub fn link_bootloop_troubleshooting_steps() -> Vec<String> {
     vec![
         "Troubleshooting (why Meta Horizon Link bootloops or fails to launch):".to_string(),
-        "1. Headset timing module missing or inactive (most common): even with a 90/104 Hz retimed boot image, stock headset config only supports 72 Hz. Connect your headset over USB (ADB) and click 'Install Timing Module', or install /sdcard/Download/q1_link_104hz.zip (Quest 1) or /sdcard/Download/qpro_link_oc.zip (Quest Pro) manually in Magisk -> Modules -> Install from storage, then REBOOT the headset.".to_string(),
-        "2. Headset not rebooted after Magisk install: Magisk modules only activate after a full reboot. Reconnect USB and verify UnLinked reports 'Timing module active' before selecting >72 Hz.".to_string(),
-        "3. Stock boot image / missing display overclock: Quest 1 requires a 90/104 Hz retimed boot image (Discord #community-methods); Quest Pro requires qp_refresh120 or qp_refresh165.".to_string(),
-        "4. Unsupported headset plugged in with custom Hz active: connecting a Quest 2 / 3 / 3S while RefreshRate is set to a custom value crashes OVRServer (-6100 No timing info).".to_string(),
-        "5. Reinstalling Meta Horizon Link does not clear HKCU\\Software\\Oculus\\RemoteHeadset\\RefreshRate (this Repair step clears it).".to_string(),
-        "6. Still bootlooping? Open 'Diagnostics & Log' -> click 'Save Support Log' (or run --export-log) and share the file on Discord (#community-methods).".to_string(),
+        "1. Automatic Rendering Resolution crash (very common): Meta's RemoteHeadset_v55.dll (Quest 1) and RemoteHeadset.dll (Quest Pro) crash OVRServer when Rendering Resolution is set to Automatic (0) with a custom refresh rate (>72 Hz). Re-install the latest UnLinked patch (which automatically converts Automatic resolution to a fixed width when saving a custom Hz), or disable Automatic resolution in Meta Horizon Link -> Devices -> Graphics Preferences.".to_string(),
+        "2. Headset timing module missing or inactive (most common): even with a 90/104 Hz retimed boot image, stock headset config only supports 72 Hz. Connect your headset over USB (ADB) and click 'Install Timing Module', or install /sdcard/Download/q1_link_104hz.zip (Quest 1) or /sdcard/Download/qpro_link_oc.zip (Quest Pro) manually in Magisk -> Modules -> Install from storage, then REBOOT the headset.".to_string(),
+        "3. Headset not rebooted after Magisk install: Magisk modules only activate after a full reboot. Reconnect USB and verify UnLinked reports 'Timing module active' before selecting >72 Hz.".to_string(),
+        "4. Stock boot image / missing display overclock: Quest 1 requires a 90/104 Hz retimed boot image (Discord #community-methods); Quest Pro requires qp_refresh120 or qp_refresh165.".to_string(),
+        "5. Unsupported headset plugged in with custom Hz active: connecting a Quest 2 / 3 / 3S while RefreshRate is set to a custom value crashes OVRServer (-6100 No timing info).".to_string(),
+        "6. Reinstalling Meta Horizon Link does not clear HKCU\\Software\\Oculus\\RemoteHeadset\\RefreshRate (this Repair step clears it).".to_string(),
+        "7. Still bootlooping? Open 'Diagnostics & Log' -> click 'Save Support Log' (or run --export-log) and share the file on Discord (#community-methods).".to_string(),
     ]
 }
 
@@ -667,7 +693,9 @@ mod tests {
     fn bootloop_troubleshooting_covers_module_and_causes() {
         let steps = link_bootloop_troubleshooting_steps();
         let joined = steps.join("\n");
-        assert!(steps.len() == 7);
+        assert!(steps.len() == 8);
+        assert!(joined.contains("Automatic"));
+        assert!(joined.contains("RemoteHeadset_v55.dll"));
         assert!(joined.contains("q1_link_104hz.zip"));
         assert!(joined.contains("qpro_link_oc.zip"));
         assert!(joined.contains("Magisk"));

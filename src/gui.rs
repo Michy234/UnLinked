@@ -1037,7 +1037,10 @@ impl UnLinkedApp {
                 } else {
                     d.findings.join(" ")
                 };
-                let col = if summary.contains("BOTTLENECK") || summary.contains("MISMATCH") {
+                let col = if summary.contains("BOTTLENECK")
+                    || summary.contains("MISMATCH")
+                    || summary.contains("CRASH DETECTED")
+                {
                     WARN_TEXT
                 } else if summary.starts_with("OK:") {
                     OK_TEXT

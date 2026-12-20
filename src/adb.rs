@@ -62,6 +62,9 @@ pub struct TimingDeployResult {
 }
 
 pub fn classify_q1_timing_state(xrs_size: Option<u64>, su_mod_status: &str) -> (Option<bool>, bool) {
+    if su_mod_status == "NO" {
+        return (Some(false), false);
+    }
     if xrs_size.is_some_and(|s| s >= 640) {
         (Some(true), false)
     } else if xrs_size.is_some_and(|s| s > 0 && s < 640) {
@@ -71,7 +74,6 @@ pub fn classify_q1_timing_state(xrs_size: Option<u64>, su_mod_status: &str) -> (
         match su_mod_status {
             "YES" => (Some(true), false),
             "PENDING" => (Some(false), true),
-            "NO" => (Some(false), false),
             _ => (None, false),
         }
     }
@@ -773,6 +775,40 @@ pub fn enable_all_refresh_rates_adb(adb_override: Option<&str>) -> Result<String
     Ok(format!("Enabled debug.oculus.allRefreshRates=1 on {dev_name} [{serial}]."))
 }
 
+pub fn reboot_headset_adb(
+    adb_override: Option<&str>,
+    serial_hint: Option<&str>,
+) -> Result<String, String> {
+    let Some(adb) = find_adb(adb_override) else {
+        return Err("Cannot reboot headset: adb.exe not found.".to_string());
+    };
+    let serial = if let Some(s) = serial_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        s.to_string()
+    } else {
+        let info = detect_adb_headset(adb_override);
+        if !info.connected {
+            return Err(format!(
+                "Cannot reboot headset: {}",
+                info.error.unwrap_or_else(|| "no headset connected".to_string())
+            ));
+        }
+        info.serial
+            .ok_or_else(|| "Cannot reboot headset: missing ADB serial.".to_string())?
+    };
+
+    let (rc, out) = run_adb(&adb, &["reboot"], Some(&serial), 12)?;
+    logger::log_event("ADB", &format!("reboot ({serial}) rc={rc} out={out}"));
+    if rc == 0 {
+        Ok(format!(
+            "Rebooting headset [{serial}] automatically to apply Magisk timing module changes. Wait for the headset to finish booting before opening Meta Horizon Link."
+        ))
+    } else {
+        Err(format!(
+            "Failed to reboot headset [{serial}] automatically ({out}). Reboot the headset manually before selecting >72 Hz."
+        ))
+    }
+}
+
 pub fn remove_headset_timing_module_if_connected(adb_override: Option<&str>) -> Option<String> {
     let info = detect_adb_headset(adb_override);
     if !info.connected || !info.supported || !info.root_available {
@@ -791,7 +827,7 @@ pub fn remove_headset_timing_module_if_connected(adb_override: Option<&str>) -> 
     if let Ok((0, out)) = run_root_shell(&adb, serial, info.root_method, &rm_script, 12) {
         if out.contains("REMOVED") {
             return Some(format!(
-                "Removed Magisk timing module ({mod_id}) from {} [{serial}]. Reboot the headset to apply.",
+                "Removed Magisk timing module ({mod_id}) from {} [{serial}].",
                 info.device_name.as_deref().unwrap_or("headset")
             ));
         }
@@ -1085,7 +1121,9 @@ mod tests {
         assert_eq!(classify_q1_timing_state(Some(560), "PENDING"), (Some(false), true));
         assert_eq!(classify_q1_timing_state(Some(560), "YES"), (Some(false), true));
         assert_eq!(classify_q1_timing_state(Some(712), ""), (Some(true), false));
-        assert_eq!(classify_q1_timing_state(Some(712), "NO"), (Some(true), false));
+        assert_eq!(classify_q1_timing_state(Some(712), "YES"), (Some(true), false));
+        assert_eq!(classify_q1_timing_state(Some(712), "PENDING"), (Some(true), false));
+        assert_eq!(classify_q1_timing_state(Some(712), "NO"), (Some(false), false));
         assert_eq!(classify_q1_timing_state(None, "YES"), (Some(true), false));
         assert_eq!(classify_q1_timing_state(None, "PENDING"), (Some(false), true));
         assert_eq!(classify_q1_timing_state(None, "NO"), (Some(false), false));
@@ -1124,5 +1162,12 @@ mod tests {
         assert!(script.contains("/data/adb/magisk/magisk "));
         assert!(script.contains("/data/adb/magisk/magisk64"));
         assert!(script.contains("--install-module /sdcard/Download/q1_link_104hz.zip"));
+    }
+
+    #[test]
+    fn reboot_headset_reports_missing_adb() {
+        let err = reboot_headset_adb(Some(r"Z:\nonexistent_adb\adb.exe"), Some("SER123"))
+            .expect_err("missing adb.exe should fail");
+        assert!(err.contains("adb.exe not found"), "{err}");
     }
 }
