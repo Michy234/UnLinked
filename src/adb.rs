@@ -27,12 +27,36 @@ pub struct AdbStatus {
     pub sf_refresh_rate: String,
     pub verified_boot_state: String,
     pub panel_max_fps: Option<u32>,
+    pub xrs_hmdconfig_size: Option<u64>,
     pub retimed_boot_detected: Option<bool>,
     pub timing_module_installed: Option<bool>,
+    pub timing_module_pending_reboot: bool,
     pub oc_module: Option<String>,
     pub cac_mode: String,
     pub root_available: bool,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TimingDeployResult {
+    pub installed_automatically: bool,
+    pub message: String,
+}
+
+pub fn classify_q1_timing_state(xrs_size: Option<u64>, su_mod_status: &str) -> (Option<bool>, bool) {
+    if xrs_size.is_some_and(|s| s >= 640) {
+        (Some(true), false)
+    } else if xrs_size.is_some_and(|s| s > 0 && s < 640) {
+        let pending = su_mod_status == "YES" || su_mod_status == "PENDING";
+        (Some(false), pending)
+    } else {
+        match su_mod_status {
+            "YES" => (Some(true), false),
+            "PENDING" => (Some(false), true),
+            "NO" => (Some(false), false),
+            _ => (None, false),
+        }
+    }
 }
 
 pub fn find_adb(explicit: Option<&str>) -> Option<PathBuf> {
@@ -366,6 +390,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
         "echo SU=$(which su 2>/dev/null); ",
         "echo PANEL=$(cat /sys/class/graphics/fb0/msm_fb_panel_info 2>/dev/null | tr '\\n' ' '); ",
         "echo DRM=$(cat /sys/class/drm/card0-DSI-1/modes 2>/dev/null | tr '\\n' ' '); ",
+        "echo XRS_SIZE=$(stat -c %s /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null || wc -c < /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null); ",
         "echo DISPLAY=$(dumpsys display 2>/dev/null | grep -E 'PhysicalDisplayInfo|DisplayModeRecord' | head -n 6 | tr '\\n' ';'); ",
         "if [ \"$DEV\" = \"seacliff\" ]; then ",
         "if [ -e /dev/qp165_patched ] || grep -q '^qp_refresh165 ' /proc/modules 2>/dev/null; then echo QPOC=qp_refresh165; ",
@@ -408,6 +433,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
     let mut panel_info = String::new();
     let mut drm_info = String::new();
     let mut display_info = String::new();
+    let mut xrs_hmdconfig_size: Option<u64> = None;
     let mut mod_status = String::new();
     let mut qpoc = String::new();
     let mut qpro_mod = String::new();
@@ -426,6 +452,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
                 "SU" => su_path = val,
                 "PANEL" => panel_info = val,
                 "DRM" => drm_info = val,
+                "XRS_SIZE" => xrs_hmdconfig_size = val.trim().parse::<u64>().ok(),
                 "DISPLAY" => display_info = val,
                 "MOD" => mod_status = val,
                 "QPOC" => qpoc = val,
@@ -441,17 +468,17 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
         let su_cmd = if dev_code == "monterey" {
             concat!(
                 "if command -v timeout >/dev/null 2>&1; then ",
-                "timeout 2 su -c 'echo SU_OK=1; if [ -f /data/adb/modules/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ] || [ \"$(stat -c %s /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null)\" = \"712\" ]; then echo MOD=YES; else echo MOD=NO; fi' 2>/dev/null; ",
+                "timeout 2 su -c 'echo SU_OK=1; if [ -f /data/adb/modules_update/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ]; then echo MOD=PENDING; elif [ -f /data/adb/modules/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ] && [ ! -f /data/adb/modules/q1_link_104hz/disable ]; then echo MOD=YES; else echo MOD=NO; fi' 2>/dev/null; ",
                 "else ",
-                "su -c 'echo SU_OK=1; if [ -f /data/adb/modules/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ] || [ \"$(stat -c %s /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null)\" = \"712\" ]; then echo MOD=YES; else echo MOD=NO; fi' 2>/dev/null; ",
+                "su -c 'echo SU_OK=1; if [ -f /data/adb/modules_update/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ]; then echo MOD=PENDING; elif [ -f /data/adb/modules/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ] && [ ! -f /data/adb/modules/q1_link_104hz/disable ]; then echo MOD=YES; else echo MOD=NO; fi' 2>/dev/null; ",
                 "fi"
             )
         } else {
             concat!(
                 "if command -v timeout >/dev/null 2>&1; then ",
-                "timeout 2 su -c 'echo SU_OK=1; if [ -f /data/adb/modules/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ]; then echo QPRO_MOD=YES; else echo QPRO_MOD=NO; fi' 2>/dev/null; ",
+                "timeout 2 su -c 'echo SU_OK=1; if [ -f /data/adb/modules_update/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ]; then echo QPRO_MOD=PENDING; elif [ -f /data/adb/modules/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ] && [ ! -f /data/adb/modules/qpro_link_oc/disable ]; then echo QPRO_MOD=YES; else echo QPRO_MOD=NO; fi' 2>/dev/null; ",
                 "else ",
-                "su -c 'echo SU_OK=1; if [ -f /data/adb/modules/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ]; then echo QPRO_MOD=YES; else echo QPRO_MOD=NO; fi' 2>/dev/null; ",
+                "su -c 'echo SU_OK=1; if [ -f /data/adb/modules_update/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ]; then echo QPRO_MOD=PENDING; elif [ -f /data/adb/modules/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ] && [ ! -f /data/adb/modules/qpro_link_oc/disable ]; then echo QPRO_MOD=YES; else echo QPRO_MOD=NO; fi' 2>/dev/null; ",
                 "fi"
             )
         };
@@ -499,20 +526,17 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
         } else {
             None
         };
-        let timing_module_installed = if dev_code == "monterey" {
-            match mod_status.as_str() {
-                "YES" => Some(true),
-                "NO" => Some(false),
-                _ => None,
-            }
+        let (timing_module_installed, timing_module_pending_reboot) = if dev_code == "monterey" {
+            classify_q1_timing_state(xrs_hmdconfig_size, mod_status.as_str())
         } else if dev_code == "seacliff" {
             match qpro_mod.as_str() {
-                "YES" => Some(true),
-                "NO" => Some(false),
-                _ => None,
+                "YES" => (Some(true), false),
+                "PENDING" => (Some(false), true),
+                "NO" => (Some(false), false),
+                _ => (None, false),
             }
         } else {
-            None
+            (None, false)
         };
 
         return AdbStatus {
@@ -530,8 +554,10 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
             sf_refresh_rate: sf_rate,
             verified_boot_state: verified_boot,
             panel_max_fps,
+            xrs_hmdconfig_size,
             retimed_boot_detected,
             timing_module_installed,
+            timing_module_pending_reboot,
             oc_module,
             cac_mode,
             root_available,
@@ -568,8 +594,10 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
         sf_refresh_rate: sf_rate,
         verified_boot_state: verified_boot,
         panel_max_fps,
+        xrs_hmdconfig_size,
         retimed_boot_detected: None,
         timing_module_installed: None,
+        timing_module_pending_reboot: false,
         oc_module: None,
         cac_mode,
         root_available,
@@ -632,7 +660,7 @@ pub fn remove_headset_timing_module_if_connected(adb_override: Option<&str>) -> 
     None
 }
 
-pub fn deploy_q1_timing_module(adb_override: Option<&str>) -> Result<String, String> {
+pub fn deploy_q1_timing_module(adb_override: Option<&str>) -> Result<TimingDeployResult, String> {
     let info = detect_adb_headset(adb_override);
     if !info.connected {
         return Err(info.error.unwrap_or_else(|| "No headset connected over ADB.".to_string()));
@@ -666,29 +694,48 @@ pub fn deploy_q1_timing_module(adb_override: Option<&str>) -> Result<String, Str
     }
 
     if info.root_available {
-        if let Ok((irc, iout)) = run_adb(
+        match run_adb(
             &adb,
             &["shell", "su -c 'magisk --install-module /sdcard/Download/q1_link_104hz.zip'"],
             Some(serial),
             20,
         ) {
-            if irc == 0 {
-                return Ok(format!(
-                    "Installed q1_link_104hz Magisk module on Meta Quest 1 [{serial}]. Reboot the headset to activate 90/104 Hz timings."
-                ));
+            Ok((0, _)) => {
+                return Ok(TimingDeployResult {
+                    installed_automatically: true,
+                    message: format!(
+                        "Installed q1_link_104hz Magisk module on Meta Quest 1 [{serial}]. Reboot the headset to activate 90/104 Hz timings."
+                    ),
+                });
             }
-            return Ok(format!(
-                "Copied module to {dest} on Meta Quest 1 [{serial}] (automatic Magisk install returned: {iout}). Install it inside the Magisk app from Storage and reboot."
-            ));
+            Ok((_, iout)) => {
+                return Ok(TimingDeployResult {
+                    installed_automatically: false,
+                    message: format!(
+                        "ACTION REQUIRED ON HEADSET: Copied q1_link_104hz.zip to {dest} on Meta Quest 1 [{serial}], but automatic Magisk install failed ({iout}). Open Magisk -> Modules -> Install from storage -> select q1_link_104hz.zip -> Reboot. Selecting 90/104 Hz without it active will crash OVRServer and bootloop Meta Horizon Link."
+                    ),
+                });
+            }
+            Err(err) => {
+                return Ok(TimingDeployResult {
+                    installed_automatically: false,
+                    message: format!(
+                        "ACTION REQUIRED ON HEADSET: Copied q1_link_104hz.zip to {dest} on Meta Quest 1 [{serial}], but automatic Magisk install failed ({err}). Open Magisk -> Modules -> Install from storage -> select q1_link_104hz.zip -> Reboot. Selecting 90/104 Hz without it active will crash OVRServer and bootloop Meta Horizon Link."
+                    ),
+                });
+            }
         }
     }
 
-    Ok(format!(
-        "Copied module to {dest} on Meta Quest 1 [{serial}]. Open the Magisk app on the headset, install it from Storage, and reboot."
-    ))
+    Ok(TimingDeployResult {
+        installed_automatically: false,
+        message: format!(
+            "ACTION REQUIRED ON HEADSET: Copied q1_link_104hz.zip to {dest} on Meta Quest 1 [{serial}], but shell root (su) was not available to install it automatically. Open Magisk -> Modules -> Install from storage -> select q1_link_104hz.zip -> Reboot. Selecting 90/104 Hz without it active will crash OVRServer and bootloop Meta Horizon Link."
+        ),
+    })
 }
 
-pub fn deploy_qpro_timing_module(adb_override: Option<&str>) -> Result<String, String> {
+pub fn deploy_qpro_timing_module(adb_override: Option<&str>) -> Result<TimingDeployResult, String> {
     let info = detect_adb_headset(adb_override);
     if !info.connected {
         return Err(info.error.unwrap_or_else(|| "No headset connected over ADB.".to_string()));
@@ -769,25 +816,31 @@ pub fn deploy_qpro_timing_module(adb_override: Option<&str>) -> Result<String, S
         return Err(format!("ADB push of qpro_link_oc.zip failed: {push_out}"));
     }
 
-    if let Ok((irc, iout)) = run_adb(
+    match run_adb(
         &adb,
         &["shell", "su -c 'magisk --install-module /sdcard/Download/qpro_link_oc.zip'"],
         Some(serial),
         20,
     ) {
-        if irc == 0 {
-            return Ok(format!(
+        Ok((0, _)) => Ok(TimingDeployResult {
+            installed_automatically: true,
+            message: format!(
                 "Generated and installed qpro_link_oc Magisk module on Meta Quest Pro [{serial}]. Reboot the headset to activate 100-180 Hz Link timings."
-            ));
-        }
-        return Ok(format!(
-            "Generated and copied module to {dest} on Meta Quest Pro [{serial}] (automatic Magisk install returned: {iout}). Install it in Magisk from Storage and reboot."
-        ));
+            ),
+        }),
+        Ok((_, iout)) => Ok(TimingDeployResult {
+            installed_automatically: false,
+            message: format!(
+                "ACTION REQUIRED ON HEADSET: Generated and copied qpro_link_oc.zip to {dest} on Meta Quest Pro [{serial}], but automatic Magisk install failed ({iout}). Open Magisk -> Modules -> Install from storage -> select qpro_link_oc.zip -> Reboot before selecting >90 Hz."
+            ),
+        }),
+        Err(err) => Ok(TimingDeployResult {
+            installed_automatically: false,
+            message: format!(
+                "ACTION REQUIRED ON HEADSET: Generated and copied qpro_link_oc.zip to {dest} on Meta Quest Pro [{serial}], but automatic Magisk install failed ({err}). Open Magisk -> Modules -> Install from storage -> select qpro_link_oc.zip -> Reboot before selecting >90 Hz."
+            ),
+        }),
     }
-
-    Ok(format!(
-        "Generated and copied module to {dest} on Meta Quest Pro [{serial}]. Install it in the Magisk app and reboot."
-    ))
 }
 
 #[cfg(test)]
@@ -851,5 +904,19 @@ mod tests {
             parse_max_fps_from_drm_modes("1800x1920@120"),
             Some(120)
         );
+    }
+
+    #[test]
+    fn classifies_q1_timing_state_with_and_without_root() {
+        assert_eq!(classify_q1_timing_state(Some(560), ""), (Some(false), false));
+        assert_eq!(classify_q1_timing_state(Some(560), "NO"), (Some(false), false));
+        assert_eq!(classify_q1_timing_state(Some(560), "PENDING"), (Some(false), true));
+        assert_eq!(classify_q1_timing_state(Some(560), "YES"), (Some(false), true));
+        assert_eq!(classify_q1_timing_state(Some(712), ""), (Some(true), false));
+        assert_eq!(classify_q1_timing_state(Some(712), "NO"), (Some(true), false));
+        assert_eq!(classify_q1_timing_state(None, "YES"), (Some(true), false));
+        assert_eq!(classify_q1_timing_state(None, "PENDING"), (Some(false), true));
+        assert_eq!(classify_q1_timing_state(None, "NO"), (Some(false), false));
+        assert_eq!(classify_q1_timing_state(None, ""), (None, false));
     }
 }

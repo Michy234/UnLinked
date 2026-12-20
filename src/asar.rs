@@ -37,7 +37,28 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
 
   var oculusDir = path.join(process.env.LOCALAPPDATA || "", "Oculus");
   var cfgPath = path.join(oculusDir, "meta_link_hz_config.json");
+  var logPath = path.join(oculusDir, "unlinked_hook.log");
   var regKey = "HKCU\\Software\\Oculus\\RemoteHeadset";
+  var sysRegExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
+  var regExe = fs.existsSync(sysRegExe) ? sysRegExe : "reg.exe";
+  var lastPayloadLog = "";
+
+  function logHook(msg) {
+    try {
+      try {
+        var st = fs.statSync(logPath);
+        if (st.size > 65536) {
+          var buf = fs.readFileSync(logPath);
+          var keep = buf.slice(Math.max(0, buf.length - 32768));
+          var nl = keep.indexOf(10);
+          fs.writeFileSync(logPath, nl >= 0 ? keep.slice(nl + 1) : keep);
+        }
+      } catch (e) {}
+      fs.appendFileSync(logPath, "[" + new Date().toISOString() + "] " + String(msg) + "\n", "utf8");
+    } catch (e) {}
+  }
+
+  logHook("hook loaded (regExe=" + regExe + ")");
 
   function readConfig() {
     try {
@@ -50,12 +71,14 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
   function writeConfig(cfg) {
     try {
       fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), "utf8");
-    } catch (e) {}
+    } catch (e) {
+      logHook("writeConfig failed: " + (e && e.message ? e.message : e));
+    }
   }
 
   function readRegHz(cfg) {
     try {
-      var out = cp.execFileSync("reg.exe", ["query", regKey, "/v", "RefreshRate"], {
+      var out = cp.execFileSync(regExe, ["query", regKey, "/v", "RefreshRate"], {
         encoding: "utf8",
         windowsHide: true,
         timeout: 1500,
@@ -99,13 +122,28 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
           payload.settings[hid] = regHz;
         });
       }
-    } catch (e) {}
+
+      var sig = JSON.stringify({
+        availableValues: payload.availableValues || null,
+        settings: payload.settings || null,
+        regHz: regHz,
+      });
+      if (sig !== lastPayloadLog) {
+        lastPayloadLog = sig;
+        logHook("_h payload=" + sig);
+      }
+    } catch (e) {
+      logHook("_h error: " + (e && e.message ? e.message : e));
+    }
     return payload;
   };
 
   function syncHeadsetAdb(cfg, hz) {
     try {
-      if (!cfg || typeof cfg.adbPath !== "string" || !cfg.adbPath || !fs.existsSync(cfg.adbPath)) return;
+      if (!cfg || typeof cfg.adbPath !== "string" || !cfg.adbPath || !fs.existsSync(cfg.adbPath)) {
+        logHook("adb sync skipped (no valid adbPath in config)");
+        return;
+      }
       var cmd = "setprop debug.oculus.allRefreshRates 1; setprop debug.oculus.refreshRate " + hz +
         "; settings put system peak_refresh_rate " + hz +
         "; settings put system min_refresh_rate " + hz;
@@ -117,29 +155,45 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
           "; settings put global peak_refresh_rate " + hz +
           "; settings put global min_refresh_rate " + hz;
       }
-      cp.execFile(cfg.adbPath, ["shell", cmd], { windowsHide: true, timeout: 4000 }, function () {});
-    } catch (e) {}
+      cp.execFile(cfg.adbPath, ["shell", cmd], { windowsHide: true, timeout: 4000 }, function (err, _stdout, stderr) {
+        if (err) {
+          logHook("adb sync failed for " + hz + "Hz: " + (err.message || err) + (stderr ? " | " + String(stderr).trim() : ""));
+        } else {
+          logHook("adb sync ok for " + hz + "Hz");
+        }
+      });
+    } catch (e) {
+      logHook("adb sync error: " + (e && e.message ? e.message : e));
+    }
   }
 
   window._s = async function (fps, _headsetId) {
     try {
       var hz = Math.round(Number(fps));
-      if (!Number.isFinite(hz) || hz < 60 || hz > 180) return;
+      if (!Number.isFinite(hz) || hz < 60 || hz > 180) {
+        logHook("_s ignored invalid fps=" + String(fps));
+        return;
+      }
+      logHook("_s requested hz=" + hz);
       var cfg = readConfig();
       if (hz === 72) {
         try {
-          cp.execFileSync("reg.exe", ["delete", regKey, "/v", "RefreshRate", "/f"], {
+          cp.execFileSync(regExe, ["delete", regKey, "/v", "RefreshRate", "/f"], {
             windowsHide: true,
             timeout: 1500,
           });
-        } catch (e) {}
+          logHook("reg delete RefreshRate ok");
+        } catch (e) {
+          logHook("reg delete RefreshRate err: " + (e && e.message ? e.message : e));
+        }
         cfg.activeHz = null;
       } else {
         cp.execFileSync(
-          "reg.exe",
+          regExe,
           ["add", regKey, "/v", "RefreshRate", "/t", "REG_DWORD", "/d", String(hz), "/f"],
           { windowsHide: true, timeout: 1500 }
         );
+        logHook("reg add RefreshRate=" + hz + " ok");
         cfg.activeHz = hz;
         var arr = Array.isArray(cfg.extraRates) ? cfg.extraRates : [];
         if (arr.indexOf(hz) === -1) {
@@ -149,7 +203,9 @@ pub const HOOK_JS_SOURCE: &str = r#"// Meta Horizon Link Custom Refresh Rate UI 
       }
       writeConfig(cfg);
       syncHeadsetAdb(cfg, hz);
-    } catch (e) {}
+    } catch (e) {
+      logHook("_s error: " + (e && e.message ? e.message : e));
+    }
   };
 })();
 "#;
@@ -383,10 +439,10 @@ pub fn find_app_asar(explicit: Option<&str>) -> PathBuf {
         );
     }
     cands.push(PathBuf::from(
-        r"F:\Meta Horizon\Support\oculus-client\resources\app.asar",
+        r"C:\Program Files\Oculus\Support\oculus-client\resources\app.asar",
     ));
     cands.push(PathBuf::from(
-        r"C:\Program Files\Oculus\Support\oculus-client\resources\app.asar",
+        r"C:\Program Files\Meta Horizon\Support\oculus-client\resources\app.asar",
     ));
     for c in &cands {
         if c.is_file() {

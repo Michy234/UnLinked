@@ -11,8 +11,12 @@ use std::thread;
 use crate::adb::AdbStatus;
 use crate::config::{APP_TITLE, APP_VERSION, ICON_PNG, Q1_DISCORD_CHANNEL, Q1_DISCORD_URL, QPRO_OC_URL};
 use crate::diagnostics::{diagnose_latest_log, DiagnoseReport};
-use crate::ops::{fix_link_wont_launch, get_full_status, install_patch, remove_patch, FullStatus};
-use crate::win32::open_url_in_browser;
+use crate::logger::export_support_log;
+use crate::ops::{
+    fix_link_wont_launch, get_full_status, install_headset_timing_module, install_patch,
+    remove_patch, FullStatus,
+};
+use crate::win32::{open_url_in_browser, reveal_file_in_explorer};
 
 const BG_DARK: Color32 = Color32::from_rgb(0x11, 0x12, 0x14);
 const PANEL_BG: Color32 = Color32::from_rgb(0x18, 0x19, 0x1c);
@@ -190,6 +194,7 @@ enum BusyKind {
     Refreshing,
     Action { label: String, is_uninstall: bool },
     Diagnosing,
+    ExportingLog,
 }
 
 enum BgEvent {
@@ -201,6 +206,7 @@ enum BgEvent {
         status: FullStatus,
     },
     DiagnoseReady(DiagnoseReport),
+    ExportFinished(Result<PathBuf, String>),
 }
 
 struct ResultBanner {
@@ -295,6 +301,19 @@ impl UnLinkedApp {
         });
     }
 
+    fn spawn_export_log(&mut self, ctx: &egui::Context) {
+        self.busy = BusyKind::ExportingLog;
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let asar_path = self.asar_path.clone();
+        let adb_path = self.adb_path.clone();
+        thread::spawn(move || {
+            let res = export_support_log(&asar_path, adb_path.as_deref(), None);
+            let _ = tx.send(BgEvent::ExportFinished(res));
+            ctx.request_repaint();
+        });
+    }
+
     fn spawn_action<F>(
         &mut self,
         ctx: &egui::Context,
@@ -347,6 +366,27 @@ impl UnLinkedApp {
                 BgEvent::DiagnoseReady(rep) => {
                     self.diag = Some(rep);
                 }
+                BgEvent::ExportFinished(res) => match res {
+                    Ok(path) => {
+                        let msg = format!("Support log saved to {}", path.display());
+                        self.append_log(std::slice::from_ref(&msg));
+                        self.result = Some(ResultBanner {
+                            ok: true,
+                            title: "Support Log Saved".to_string(),
+                            logs: vec![msg],
+                        });
+                        reveal_file_in_explorer(&path);
+                    }
+                    Err(e) => {
+                        let msg = format!("Failed to export support log: {e}");
+                        self.append_log(std::slice::from_ref(&msg));
+                        self.result = Some(ResultBanner {
+                            ok: false,
+                            title: "Support Log Export Failed".to_string(),
+                            logs: vec![msg],
+                        });
+                    }
+                },
             }
         }
     }
@@ -467,7 +507,7 @@ impl UnLinkedApp {
                 true,
                 None,
             ),
-            BusyKind::Idle | BusyKind::Refreshing | BusyKind::Diagnosing => {
+            BusyKind::Idle | BusyKind::Refreshing | BusyKind::Diagnosing | BusyKind::ExportingLog => {
                 let can_act = !self.is_busy();
                 if patch_installed {
                     (
@@ -539,15 +579,18 @@ impl UnLinkedApp {
             Some(adb)
                 if adb.connected
                     && adb.device_code.as_deref() == Some("monterey")
-                    && adb.retimed_boot_detected == Some(false) =>
+                    && (adb.retimed_boot_detected == Some(false)
+                        || adb.timing_module_pending_reboot
+                        || adb.timing_module_installed == Some(false)) =>
             {
                 WARN_AMBER
             }
             Some(adb)
                 if adb.connected
                     && adb.device_code.as_deref() == Some("seacliff")
-                    && adb.oc_module.is_none()
-                    && adb.panel_max_fps.unwrap_or(90) <= 90 =>
+                    && ((adb.oc_module.is_none() && adb.panel_max_fps.unwrap_or(90) <= 90)
+                        || adb.timing_module_pending_reboot
+                        || adb.timing_module_installed == Some(false)) =>
             {
                 WARN_AMBER
             }
@@ -562,6 +605,7 @@ impl UnLinkedApp {
         let can_refresh = !self.is_busy();
 
         let mut do_refresh = false;
+        let mut do_install_module = false;
         card_frame(border_col).show(ui, |ui| {
             let Some(ref st) = self.status else {
                 ui.horizontal(|ui| {
@@ -667,23 +711,93 @@ impl UnLinkedApp {
                         });
                     }
                     Some(true) => {
-                        let mod_txt = match adb.timing_module_installed {
-                            Some(true) => "Timing module installed.",
-                            Some(false) => "Timing module will be installed automatically.",
-                            None => "Timing module status unknown (grant shell root in Magisk to verify).",
-                        };
-                        if headset_header_row(
-                            ui,
-                            OK_GREEN,
-                            "Meta Quest 1 - Retimed boot (90 / 104 Hz ready)",
-                            TEXT_PRIMARY,
-                            refresh_label,
-                            can_refresh,
-                        ) {
-                            do_refresh = true;
+                        if adb.timing_module_pending_reboot {
+                            if headset_header_row(
+                                ui,
+                                WARN_AMBER,
+                                "Meta Quest 1 - Reboot headset required",
+                                WARN_TEXT,
+                                refresh_label,
+                                can_refresh,
+                            ) {
+                                do_refresh = true;
+                            }
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(
+                                    "Timing module installed - reboot headset to activate before selecting 90/104 Hz.",
+                                )
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                            );
+                        } else if adb.timing_module_installed == Some(true) {
+                            if headset_header_row(
+                                ui,
+                                OK_GREEN,
+                                "Meta Quest 1 - Retimed boot (90 / 104 Hz ready)",
+                                TEXT_PRIMARY,
+                                refresh_label,
+                                can_refresh,
+                            ) {
+                                do_refresh = true;
+                            }
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Timing module active (90 / 104 Hz ready).")
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
+                            );
+                        } else if adb.timing_module_installed == Some(false) && st.patch_installed {
+                            if headset_header_row(
+                                ui,
+                                WARN_AMBER,
+                                "Meta Quest 1 - Timing module NOT active",
+                                WARN_TEXT,
+                                refresh_label,
+                                can_refresh,
+                            ) {
+                                do_refresh = true;
+                            }
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(
+                                    "Timing module NOT active on headset (stock 72 Hz config). Selecting 90/104 Hz will bootloop Meta Horizon Link.",
+                                )
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                            );
+                            ui.add_space(6.0);
+                            if compact_ghost_button(ui, "Install Timing Module", can_refresh).clicked() {
+                                do_install_module = true;
+                            }
+                        } else {
+                            let (dot, title, title_col, mod_txt) = match adb.timing_module_installed {
+                                Some(false) => (
+                                    WARN_AMBER,
+                                    "Meta Quest 1 - Retimed boot (module missing)",
+                                    WARN_TEXT,
+                                    "Timing module not active yet (will be installed when you click Install Patch).",
+                                ),
+                                _ => (
+                                    OK_GREEN,
+                                    "Meta Quest 1 - Retimed boot (90 / 104 Hz ready)",
+                                    TEXT_PRIMARY,
+                                    "Timing module status unknown (grant shell root in Magisk to verify).",
+                                ),
+                            };
+                            if headset_header_row(
+                                ui,
+                                dot,
+                                title,
+                                title_col,
+                                refresh_label,
+                                can_refresh,
+                            ) {
+                                do_refresh = true;
+                            }
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(mod_txt).size(11.5).color(TEXT_MUTED));
                         }
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(mod_txt).size(11.5).color(TEXT_MUTED));
                     }
                     None => {
                         if headset_header_row(
@@ -733,28 +847,88 @@ impl UnLinkedApp {
                     }
                 } else {
                     let oc = adb.oc_module.as_deref().unwrap_or("overclock");
-                    let mod_txt = match adb.timing_module_installed {
-                        Some(true) => "Timing module installed.",
-                        Some(false) => "Timing module will be generated and installed automatically.",
-                        None => "Timing module status unknown (grant shell root in Magisk to verify).",
-                    };
-                    if headset_header_row(
-                        ui,
-                        OK_GREEN,
-                        &format!("Meta Quest Pro - {oc} ({panel_max} Hz)"),
-                        TEXT_PRIMARY,
-                        refresh_label,
-                        can_refresh,
-                    ) {
-                        do_refresh = true;
+                    if adb.timing_module_pending_reboot {
+                        if headset_header_row(
+                            ui,
+                            WARN_AMBER,
+                            &format!("Meta Quest Pro - {oc} ({panel_max} Hz) - Reboot required"),
+                            WARN_TEXT,
+                            refresh_label,
+                            can_refresh,
+                        ) {
+                            do_refresh = true;
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Timing module installed - reboot headset to activate before selecting >90 Hz.",
+                            )
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                        );
+                    } else if adb.timing_module_installed == Some(false) && st.patch_installed {
+                        if headset_header_row(
+                            ui,
+                            WARN_AMBER,
+                            &format!("Meta Quest Pro - {oc} ({panel_max} Hz) - Module missing"),
+                            WARN_TEXT,
+                            refresh_label,
+                            can_refresh,
+                        ) {
+                            do_refresh = true;
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Timing module NOT active on headset. Selecting >90 Hz will bootloop Meta Horizon Link.",
+                            )
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                        );
+                        ui.add_space(6.0);
+                        if compact_ghost_button(ui, "Install Timing Module", can_refresh).clicked() {
+                            do_install_module = true;
+                        }
+                    } else {
+                        let (dot, title_col, mod_txt) = match adb.timing_module_installed {
+                            Some(true) => (OK_GREEN, TEXT_PRIMARY, "Timing module active."),
+                            Some(false) => (
+                                WARN_AMBER,
+                                WARN_TEXT,
+                                "Timing module will be generated and installed when you click Install Patch.",
+                            ),
+                            None => (
+                                OK_GREEN,
+                                TEXT_PRIMARY,
+                                "Timing module status unknown (grant shell root in Magisk to verify).",
+                            ),
+                        };
+                        if headset_header_row(
+                            ui,
+                            dot,
+                            &format!("Meta Quest Pro - {oc} ({panel_max} Hz)"),
+                            title_col,
+                            refresh_label,
+                            can_refresh,
+                        ) {
+                            do_refresh = true;
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(mod_txt).size(11.5).color(TEXT_MUTED));
                     }
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(mod_txt).size(11.5).color(TEXT_MUTED));
                 }
             }
         });
         if do_refresh {
             self.spawn_refresh_status(ctx);
+        } else if do_install_module {
+            self.spawn_action(
+                ctx,
+                "Install Timing Module",
+                "Installing timing module...",
+                false,
+                |_, adb| install_headset_timing_module(adb),
+            );
         }
     }
 
@@ -764,7 +938,18 @@ impl UnLinkedApp {
             return;
         };
         ui.add_space(12.0);
-        let border = if res.ok { OK_GREEN } else { ERR_RED };
+        let has_warning = res.ok
+            && res
+                .logs
+                .iter()
+                .any(|l| l.starts_with("IMPORTANT:") || l.starts_with("ACTION REQUIRED"));
+        let border = if !res.ok {
+            ERR_RED
+        } else if has_warning {
+            WARN_AMBER
+        } else {
+            OK_GREEN
+        };
         card_frame(border).show(ui, |ui| {
             ui.horizontal(|ui| {
                 paint_status_dot(ui, border);
@@ -772,7 +957,13 @@ impl UnLinkedApp {
                     RichText::new(&res.title)
                         .size(12.0)
                         .strong()
-                        .color(if res.ok { TEXT_PRIMARY } else { ERR_TEXT }),
+                        .color(if !res.ok {
+                            ERR_TEXT
+                        } else if has_warning {
+                            WARN_TEXT
+                        } else {
+                            TEXT_PRIMARY
+                        }),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if compact_ghost_button(ui, "x", true).on_hover_text("Dismiss").clicked() {
@@ -810,6 +1001,15 @@ impl UnLinkedApp {
                         .color(TEXT_DIM),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let export_label = if self.busy == BusyKind::ExportingLog {
+                        "Saving..."
+                    } else {
+                        "Save Support Log"
+                    };
+                    if compact_ghost_button(ui, export_label, !self.is_busy()).clicked() {
+                        self.spawn_export_log(ctx);
+                    }
+                    ui.add_space(6.0);
                     let analyze_label = if self.busy == BusyKind::Diagnosing {
                         "Analyzing..."
                     } else {

@@ -10,6 +10,7 @@ use crate::asar::{
     AsarStatus, UiHookConfig,
 };
 use crate::config::{Q1_DISCORD_CHANNEL, Q1_DISCORD_URL, QPRO_OC_URL};
+use crate::logger;
 use crate::win32::{
     delete_hkcu_refresh_rate, get_service_status, kill_horizon_client_processes, read_asw_disabled,
     read_hkcu_remote_headset, run_elevated_ops, write_hkcu_remote_headset, ElevatedOps,
@@ -94,8 +95,12 @@ pub fn format_status_report(asar_path: &Path, adb_path: Option<&str>) -> String 
             sup
         ));
         lines.push(format!(
-            "  panel_max_fps={}, debug.oculus.refreshRate={}",
+            "  panel_max_fps={}, xrs_hmdconfig_size={}, debug.oculus.refreshRate={}",
             opt(st.adb.panel_max_fps),
+            st.adb
+                .xrs_hmdconfig_size
+                .map(|s| format!("{s} B"))
+                .unwrap_or_else(|| "unknown".to_string()),
             if st.adb.refresh_rate.is_empty() { "(unset)" } else { &st.adb.refresh_rate }
         ));
         if st.adb.device_code.as_deref() == Some("monterey") {
@@ -104,10 +109,14 @@ pub fn format_status_report(asar_path: &Path, adb_path: Option<&str>) -> String 
                 Some(false) => "STOCK (72 Hz max - retimed boot image required)",
                 None => "unknown",
             };
-            let mod_str = match st.adb.timing_module_installed {
-                Some(true) => "installed",
-                Some(false) => "NOT installed (will be installed automatically)",
-                None => "unknown (root needed)",
+            let mod_str = if st.adb.timing_module_pending_reboot {
+                "installed (REBOOT HEADSET to activate)"
+            } else {
+                match st.adb.timing_module_installed {
+                    Some(true) => "active",
+                    Some(false) => "NOT active (install q1_link_104hz before >72 Hz)",
+                    None => "unknown (root needed)",
+                }
             };
             lines.push(format!("  Quest 1 boot image: {boot_str} | Timing module: {mod_str}"));
             if st.adb.retimed_boot_detected == Some(false) {
@@ -121,10 +130,14 @@ pub fn format_status_report(asar_path: &Path, adb_path: Option<&str>) -> String 
                 Some(m) => format!("{m} (panel max {} Hz)", st.adb.panel_max_fps.unwrap_or(120)),
                 None => format!("stock ({} Hz max)", st.adb.panel_max_fps.unwrap_or(90)),
             };
-            let mod_str = match st.adb.timing_module_installed {
-                Some(true) => "installed",
-                Some(false) => "NOT installed (will be installed automatically)",
-                None => "unknown (root needed)",
+            let mod_str = if st.adb.timing_module_pending_reboot {
+                "installed (REBOOT HEADSET to activate)"
+            } else {
+                match st.adb.timing_module_installed {
+                    Some(true) => "active",
+                    Some(false) => "NOT active (install qpro_link_oc before >90 Hz)",
+                    None => "unknown (root needed)",
+                }
             };
             let cac = if st.adb.cac_mode.is_empty() { "default" } else { &st.adb.cac_mode };
             lines.push(format!("  Quest Pro display OC: {oc_str} | cac_mode={cac} | Timing module: {mod_str}"));
@@ -142,123 +155,240 @@ pub fn format_status_report(asar_path: &Path, adb_path: Option<&str>) -> String 
     lines.join("\n")
 }
 
+pub fn install_headset_timing_module(adb_path: Option<&str>) -> (bool, Vec<String>) {
+    logger::log_event("MODULE", "Starting standalone headset timing module install");
+    let mut logs = Vec::new();
+    let adb_info = detect_adb_headset(adb_path);
+
+    if !adb_info.connected {
+        let msg = adb_info
+            .error
+            .unwrap_or_else(|| "No headset connected over ADB.".to_string());
+        logger::log_event("MODULE", &msg);
+        return (false, vec![msg]);
+    }
+    if !adb_info.supported {
+        let msg = adb_info.unsupported_reason.unwrap_or_else(|| {
+            "Unsupported headset connected. UnLinked only supports Meta Quest 1 and Meta Quest Pro.".to_string()
+        });
+        logger::log_event("MODULE", &msg);
+        return (false, vec![msg]);
+    }
+
+    let dev_code = adb_info.device_code.as_deref().unwrap_or("");
+    let res = match dev_code {
+        "monterey" => {
+            if adb_info.retimed_boot_detected == Some(false) {
+                let msg = format!(
+                    "Stock Quest 1 boot image detected (72 Hz max). Flash a 90/104 Hz retimed boot image first from Discord in {Q1_DISCORD_CHANNEL}: {Q1_DISCORD_URL}"
+                );
+                logger::log_event("MODULE", &msg);
+                return (false, vec![msg]);
+            }
+            if adb_info.timing_module_installed == Some(true) {
+                let msg = "Quest 1 timing module (q1_link_104hz) is already active on the headset.".to_string();
+                logger::log_event("MODULE", &msg);
+                return (true, vec![msg]);
+            }
+            if adb_info.timing_module_pending_reboot {
+                let msg = "ACTION REQUIRED ON HEADSET: Timing module q1_link_104hz is staged in Magisk. Reboot your Quest 1 to activate it before selecting 90/104 Hz.".to_string();
+                logger::log_event("MODULE", &msg);
+                return (true, vec![msg]);
+            }
+            deploy_q1_timing_module(adb_path)
+        }
+        "seacliff" => {
+            let panel_max = adb_info.panel_max_fps.unwrap_or(90);
+            if adb_info.oc_module.is_none() && panel_max <= 90 {
+                let msg = format!(
+                    "Stock Meta Quest Pro detected ({panel_max} Hz max). Install CreoleVR/quest-pro-display-overclock (qp_refresh120 or qp_refresh165) in Magisk first: {QPRO_OC_URL}"
+                );
+                logger::log_event("MODULE", &msg);
+                return (false, vec![msg]);
+            }
+            if adb_info.timing_module_installed == Some(true) {
+                let msg = "Quest Pro timing module (qpro_link_oc) is already active on the headset.".to_string();
+                logger::log_event("MODULE", &msg);
+                return (true, vec![msg]);
+            }
+            if adb_info.timing_module_pending_reboot {
+                let msg = "ACTION REQUIRED ON HEADSET: Timing module qpro_link_oc is staged in Magisk. Reboot your Quest Pro to activate it before selecting >90 Hz.".to_string();
+                logger::log_event("MODULE", &msg);
+                return (true, vec![msg]);
+            }
+            deploy_qpro_timing_module(adb_path)
+        }
+        other => {
+            let msg = format!("Unsupported headset '{other}'.");
+            logger::log_event("MODULE", &msg);
+            return (false, vec![msg]);
+        }
+    };
+
+    match res {
+        Ok(deploy) => {
+            logs.push(deploy.message);
+            match enable_all_refresh_rates_adb(adb_path) {
+                Ok(m) => logs.push(m),
+                Err(e) => logs.push(format!("Warning: {e}")),
+            }
+            if deploy.installed_automatically {
+                logs.push("Reboot your headset once BEFORE selecting a refresh rate above 72 Hz inside Meta Horizon Link.".to_string());
+            }
+            logger::log_lines("MODULE", &logs);
+            (true, logs)
+        }
+        Err(e) => {
+            logs.push(e);
+            logger::log_lines("MODULE", &logs);
+            (false, logs)
+        }
+    }
+}
+
 pub fn install_patch(
     asar_path: &Path,
     adb_path: Option<&str>,
     force: bool,
     restart_service: bool,
 ) -> (bool, Vec<String>) {
+    logger::log_event(
+        "INSTALL",
+        &format!(
+            "Starting install_patch (asar={}, force={force}, restart={restart_service})",
+            asar_path.display()
+        ),
+    );
     let mut logs = Vec::new();
     let adb_info = detect_adb_headset(adb_path);
 
     if adb_info.connected {
         if !adb_info.supported {
-            return (
-                false,
-                vec![adb_info.unsupported_reason.unwrap_or_else(|| {
-                    "Unsupported headset connected. UnLinked only supports Meta Quest 1 and Meta Quest Pro.".to_string()
-                })],
-            );
+            let msg = adb_info.unsupported_reason.unwrap_or_else(|| {
+                "Unsupported headset connected. UnLinked only supports Meta Quest 1 and Meta Quest Pro.".to_string()
+            });
+            logger::log_event("INSTALL", &msg);
+            return (false, vec![msg]);
         }
 
         let dev_code = adb_info.device_code.as_deref().unwrap_or("");
         match dev_code {
             "monterey" => {
                 if adb_info.retimed_boot_detected == Some(false) && !force {
-                    return (
-                        false,
-                        vec![format!(
-                            "Stock Quest 1 boot image detected (72 Hz max). You must flash a 90 Hz / 104 Hz retimed boot image first. Get it on Discord in {Q1_DISCORD_CHANNEL}: {Q1_DISCORD_URL}"
-                        )],
+                    let msg = format!(
+                        "Stock Quest 1 boot image detected (72 Hz max). You must flash a 90 Hz / 104 Hz retimed boot image first. Get it on Discord in {Q1_DISCORD_CHANNEL}: {Q1_DISCORD_URL}"
                     );
+                    logger::log_event("INSTALL", &msg);
+                    return (false, vec![msg]);
                 }
             }
             "seacliff" => {
                 let panel_max = adb_info.panel_max_fps.unwrap_or(90);
                 if adb_info.oc_module.is_none() && panel_max <= 90 && !force {
-                    return (
-                        false,
-                        vec![format!(
-                            "Stock Meta Quest Pro detected ({panel_max} Hz max). Install CreoleVR/quest-pro-display-overclock (qp_refresh120 or qp_refresh165) in Magisk first: {QPRO_OC_URL}"
-                        )],
+                    let msg = format!(
+                        "Stock Meta Quest Pro detected ({panel_max} Hz max). Install CreoleVR/quest-pro-display-overclock (qp_refresh120 or qp_refresh165) in Magisk first: {QPRO_OC_URL}"
                     );
+                    logger::log_event("INSTALL", &msg);
+                    return (false, vec![msg]);
                 }
             }
             other => {
-                return (
-                    false,
-                    vec![format!(
-                        "Unsupported headset '{other}'. UnLinked only supports Meta Quest 1 and Meta Quest Pro."
-                    )],
+                let msg = format!(
+                    "Unsupported headset '{other}'. UnLinked only supports Meta Quest 1 and Meta Quest Pro."
                 );
+                logger::log_event("INSTALL", &msg);
+                return (false, vec![msg]);
             }
         }
     }
 
     let asar_info = check_asar_status(asar_path);
     if !asar_info.exists {
-        return (
-            false,
-            vec![format!(
-                "Meta Horizon Link app.asar not found at {}.",
-                asar_path.display()
-            )],
+        let msg = format!(
+            "Meta Horizon Link app.asar not found at {}.",
+            asar_path.display()
         );
+        logger::log_event("INSTALL", &msg);
+        return (false, vec![msg]);
     }
     if asar_info.unknown > 0 {
-        return (
-            false,
-            vec![format!(
-                "Cannot patch app.asar: {}",
-                asar_info
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "pattern mismatch in app.asar".to_string())
-            )],
+        let msg = format!(
+            "Cannot patch app.asar: {}",
+            asar_info
+                .error
+                .clone()
+                .unwrap_or_else(|| "pattern mismatch in app.asar".to_string())
         );
+        logger::log_event("INSTALL", &msg);
+        return (false, vec![msg]);
     }
 
     let mut needs_reboot = false;
+    let mut manual_module_required = false;
+    let mut offline_adb = false;
     let (family, extra_rates): (&str, Vec<u32>) = if !adb_info.connected {
+        offline_adb = true;
         logs.push(
-            "No headset connected over ADB; installing PC patch only (72 / 90 / 104 Hz). Connect your headset over USB later if you want UnLinked to verify its boot image or install the timing module.".to_string(),
+            "IMPORTANT: Headset timing module (q1_link_104hz on Quest 1, qpro_link_oc on Quest Pro) was NOT verified or installed because no headset was connected over ADB. Selecting a refresh rate above 72 Hz without the active timing module on the headset will crash OVRServer and cause Meta Horizon Link to bootloop.".to_string(),
         );
         ("quest1", vec![72, 90, 104])
     } else {
         let dev_code = adb_info.device_code.as_deref().unwrap_or("");
         let (fam, rates) = match dev_code {
             "monterey" => {
-                if adb_info.timing_module_installed != Some(true) {
+                if adb_info.timing_module_installed == Some(true) {
+                    logs.push("Quest 1 timing module (q1_link_104hz) is already active.".to_string());
+                } else if adb_info.timing_module_pending_reboot {
+                    logs.push(
+                        "ACTION REQUIRED ON HEADSET: Timing module q1_link_104hz is staged in Magisk; reboot your headset to activate it before selecting >72 Hz.".to_string(),
+                    );
+                    manual_module_required = true;
+                    needs_reboot = true;
+                } else {
                     match deploy_q1_timing_module(adb_path) {
-                        Ok(m) => {
-                            logs.push(m);
-                            needs_reboot = true;
+                        Ok(deploy) => {
+                            logs.push(deploy.message);
+                            if deploy.installed_automatically {
+                                needs_reboot = true;
+                            } else {
+                                manual_module_required = true;
+                            }
                         }
                         Err(e) => {
                             logs.push(e);
+                            logger::log_lines("INSTALL", &logs);
                             return (false, logs);
                         }
                     }
-                } else {
-                    logs.push("Quest 1 timing module (q1_link_104hz) is already installed.".to_string());
                 }
                 ("quest1", vec![72, 90, 104])
             }
             "seacliff" => {
                 let panel_max = adb_info.panel_max_fps.unwrap_or(90);
-                if adb_info.timing_module_installed != Some(true) {
+                if adb_info.timing_module_installed == Some(true) {
+                    logs.push("Quest Pro timing module (qpro_link_oc) is already active.".to_string());
+                } else if adb_info.timing_module_pending_reboot {
+                    logs.push(
+                        "ACTION REQUIRED ON HEADSET: Timing module qpro_link_oc is staged in Magisk; reboot your headset to activate it before selecting >72 Hz.".to_string(),
+                    );
+                    manual_module_required = true;
+                    needs_reboot = true;
+                } else {
                     match deploy_qpro_timing_module(adb_path) {
-                        Ok(m) => {
-                            logs.push(m);
-                            needs_reboot = true;
+                        Ok(deploy) => {
+                            logs.push(deploy.message);
+                            if deploy.installed_automatically {
+                                needs_reboot = true;
+                            } else {
+                                manual_module_required = true;
+                            }
                         }
                         Err(e) => {
                             logs.push(e);
+                            logger::log_lines("INSTALL", &logs);
                             return (false, logs);
                         }
                     }
-                } else {
-                    logs.push("Quest Pro timing module (qpro_link_oc) is already installed.".to_string());
                 }
                 let rates = if adb_info.oc_module.as_deref() == Some("qp_refresh165") || panel_max >= 165 {
                     vec![72, 90, 100, 110, 120, 144, 165, 180]
@@ -287,6 +417,7 @@ pub fn install_patch(
 
     if let Err(e) = write_ui_hook_files(&extra_rates, active_hz, Some(family), resolved_adb_path) {
         logs.push(e);
+        logger::log_lines("INSTALL", &logs);
         return (false, logs);
     }
     logs.push(format!(
@@ -330,14 +461,23 @@ pub fn install_patch(
                     remove_ui_hook_files();
                 }
                 logs.push("Rolled back the UI hook because the elevated step did not finish.".to_string());
+                logger::log_lines("INSTALL", &logs);
                 return (false, logs);
             }
         }
     }
 
-    if needs_reboot {
+    if manual_module_required {
         logs.push(
-            "Done. Reboot your headset once, then pick your refresh rate inside Meta Horizon Link -> Devices -> Graphics Preferences.".to_string(),
+            "PC patch installed, but finish installing and rebooting the headset timing module in Magisk before selecting >72 Hz.".to_string(),
+        );
+    } else if needs_reboot {
+        logs.push(
+            "Done. Reboot your headset once BEFORE selecting a refresh rate above 72 Hz inside Meta Horizon Link -> Devices -> Graphics Preferences.".to_string(),
+        );
+    } else if offline_adb {
+        logs.push(
+            "PC patch installed. Connect your headset over USB and verify the timing module is active before selecting >72 Hz.".to_string(),
         );
     } else {
         logs.push(
@@ -345,6 +485,7 @@ pub fn install_patch(
         );
     }
 
+    logger::log_lines("INSTALL", &logs);
     (true, logs)
 }
 
@@ -353,11 +494,19 @@ pub fn remove_patch(
     adb_path: Option<&str>,
     restart_service: bool,
 ) -> (bool, Vec<String>) {
+    logger::log_event(
+        "REMOVE",
+        &format!(
+            "Starting remove_patch (asar={}, restart={restart_service})",
+            asar_path.display()
+        ),
+    );
     let mut logs = Vec::new();
     let prev_reg = read_hkcu_remote_headset();
     let prev_hook = read_ui_hook_config();
 
     if let Err(e) = write_hkcu_remote_headset(&RemoteHeadsetReg::default()) {
+        logger::log_event("REMOVE", &e);
         return (false, vec![e]);
     }
     logs.push("Removed custom overrides from HKCU\\Software\\Oculus\\RemoteHeadset.".to_string());
@@ -409,6 +558,7 @@ pub fn remove_patch(
                     );
                 }
                 logs.push("Rolled back registry and UI hook because the elevated step did not finish.".to_string());
+                logger::log_lines("REMOVE", &logs);
                 return (false, logs);
             }
         }
@@ -419,10 +569,15 @@ pub fn remove_patch(
     }
 
     logs.push("Patch removed. Meta Horizon Link is back to stock.".to_string());
+    logger::log_lines("REMOVE", &logs);
     (true, logs)
 }
 
 pub fn fix_link_wont_launch(restart_service: bool) -> (bool, Vec<String>) {
+    logger::log_event(
+        "REPAIR",
+        &format!("Starting fix_link_wont_launch (restart={restart_service})"),
+    );
     let mut logs = Vec::new();
 
     match delete_hkcu_refresh_rate() {
@@ -432,7 +587,10 @@ pub fn fix_link_wont_launch(restart_service: bool) -> (bool, Vec<String>) {
         Ok(None) => logs.push(
             "HKCU\\Software\\Oculus\\RemoteHeadset\\RefreshRate was already unset.".to_string(),
         ),
-        Err(e) => return (false, vec![e]),
+        Err(e) => {
+            logger::log_event("REPAIR", &e);
+            return (false, vec![e]);
+        }
     }
 
     match crate::asar::clear_ui_hook_active_hz() {
@@ -455,6 +613,7 @@ pub fn fix_link_wont_launch(restart_service: bool) -> (bool, Vec<String>) {
                 for line in err_msg.lines() {
                     logs.push(line.to_string());
                 }
+                logger::log_lines("REPAIR", &logs);
                 return (false, logs);
             }
         }
@@ -463,6 +622,7 @@ pub fn fix_link_wont_launch(restart_service: bool) -> (bool, Vec<String>) {
     }
 
     logs.push("Launch fix complete. You can now open Meta Horizon Link normally.".to_string());
+    logger::log_lines("REPAIR", &logs);
     (true, logs)
 }
 

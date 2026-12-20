@@ -373,7 +373,7 @@ pub fn find_oculus_base() -> Option<PathBuf> {
             }
         }
     }
-    for cand in [r"F:\Meta Horizon", r"C:\Program Files\Oculus", r"C:\Program Files\Meta Horizon"] {
+    for cand in [r"C:\Program Files\Oculus", r"C:\Program Files\Meta Horizon"] {
         let p = PathBuf::from(cand);
         if p.is_dir() {
             return Some(p);
@@ -670,6 +670,12 @@ pub fn open_url_in_browser(url: &str) {
             SW_SHOWNORMAL,
         );
     }
+}
+
+pub fn reveal_file_in_explorer(path: &std::path::Path) {
+    let _ = Command::new("explorer.exe")
+        .arg(format!("/select,{}", path.display()))
+        .spawn();
 }
 
 

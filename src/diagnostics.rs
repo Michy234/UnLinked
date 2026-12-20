@@ -2,7 +2,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::win32::get_oculus_local_dir;
 
@@ -35,8 +35,21 @@ pub struct DiagnoseReport {
     pub log_path: String,
     pub sessions: Vec<String>,
     pub encoder_backup_drops: usize,
+    pub timing_abort_rates: Vec<u32>,
+    pub recent_crash_dumps: usize,
     pub windows: Vec<TelemetryWindow>,
     pub findings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LogExcerpts {
+    pub timing_abort_rates: Vec<u32>,
+    pub timing_abort_file: String,
+    pub crash_dumps: Vec<String>,
+    pub service_excerpt: Vec<String>,
+    pub service_excerpt_file: String,
+    pub client_tail: Vec<String>,
+    pub client_tail_file: String,
 }
 
 fn parse_kv_fields(line: &str) -> HashMap<String, String> {
@@ -142,7 +155,7 @@ pub fn analyze_log_text(log_path: &str, text: &str, latest_timing_errors: &[u32]
             .collect::<Vec<_>>()
             .join(", ");
         findings.push(format!(
-            "TIMING CONFIG MISMATCH: OVRServer aborted with 'No timing info for {rates_str}' (-6100) in {latest_log_name}. If Meta Horizon Link fails to launch, click 'Fix: Meta Horizon Link won't launch' (or run --fix-launch) and verify the Quest 1 q1_link_104hz module is installed before requesting >72 Hz."
+            "TIMING CONFIG MISMATCH: OVRServer aborted with 'No timing info for {rates_str}' (-6100) in {latest_log_name}. If Meta Horizon Link won't launch or bootloops, click 'Link won't launch? Repair' (or run --fix-launch). Before selecting >72 Hz, ensure the headset timing module (q1_link_104hz on Quest 1, qpro_link_oc on Quest Pro) is installed in Magisk and the headset has been rebooted."
         ));
     }
 
@@ -184,33 +197,22 @@ pub fn analyze_log_text(log_path: &str, text: &str, latest_timing_errors: &[u32]
         log_path: log_path.to_string(),
         sessions,
         encoder_backup_drops,
+        timing_abort_rates: latest_timing_errors.to_vec(),
+        recent_crash_dumps: 0,
         windows,
         findings,
     }
 }
 
-pub fn diagnose_latest_log() -> DiagnoseReport {
-    let log_dir = get_oculus_local_dir();
-    let entries = match fs::read_dir(&log_dir) {
-        Ok(rd) => rd,
-        Err(e) => {
-            return DiagnoseReport {
-                found: false,
-                error: Some(format!("Cannot read log directory {}: {e}", log_dir.display())),
-                log_path: String::new(),
-                sessions: Vec::new(),
-                encoder_backup_drops: 0,
-                windows: Vec::new(),
-                findings: Vec::new(),
-            };
-        }
+fn list_sorted_logs(dir: &PathBuf, prefix: &str, suffix: &str) -> Vec<(PathBuf, SystemTime)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
     };
-
-    let mut files: Vec<(PathBuf, SystemTime)> = Vec::new();
+    let mut files = Vec::new();
     for entry in entries.flatten() {
         let p = entry.path();
         if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-            if name.starts_with("Service_") && name.ends_with(".txt") && p.is_file() {
+            if name.starts_with(prefix) && name.ends_with(suffix) && p.is_file() {
                 let mtime = entry
                     .metadata()
                     .and_then(|m| m.modified())
@@ -220,6 +222,168 @@ pub fn diagnose_latest_log() -> DiagnoseReport {
         }
     }
     files.sort_by(|a, b| b.1.cmp(&a.1));
+    files
+}
+
+fn collect_breakpad_dumps() -> (usize, Vec<String>) {
+    let dump_dir = get_oculus_local_dir().join("OVRServerBreakpad");
+    let Ok(entries) = fs::read_dir(&dump_dir) else {
+        return (0, Vec::new());
+    };
+    let cutoff = SystemTime::now()
+        .checked_sub(Duration::from_secs(7 * 86_400))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut dumps: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    let mut recent_count = 0usize;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let is_dmp = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("dmp"));
+        if !is_dmp || !p.is_file() {
+            continue;
+        }
+        let meta = entry.metadata().ok();
+        let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let mtime = meta
+            .and_then(|m| m.modified().ok())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        if mtime >= cutoff {
+            recent_count += 1;
+        }
+        dumps.push((p, size, mtime));
+    }
+    dumps.sort_by(|a, b| b.2.cmp(&a.2));
+    let formatted = dumps
+        .into_iter()
+        .take(10)
+        .map(|(p, size, mtime)| {
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown.dmp");
+            let age_secs = SystemTime::now()
+                .duration_since(mtime)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("{name} ({size} bytes, {age_secs}s ago)")
+        })
+        .collect();
+    (recent_count, formatted)
+}
+
+fn scan_recent_timing_aborts(files: &[(PathBuf, SystemTime)], limit: usize) -> (Vec<u32>, String) {
+    let mut all_rates = Vec::new();
+    let mut first_hit_name = String::new();
+    for (cand, _) in files.iter().take(limit) {
+        if let Ok(txt) = fs::read_to_string(cand) {
+            let rates = extract_timing_abort_rates(&txt);
+            if !rates.is_empty() {
+                if first_hit_name.is_empty() {
+                    first_hit_name = cand
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Service.txt")
+                        .to_string();
+                }
+                for r in rates {
+                    if !all_rates.contains(&r) {
+                        all_rates.push(r);
+                    }
+                }
+            }
+        }
+    }
+    (all_rates, first_hit_name)
+}
+
+pub fn collect_recent_service_and_client_excerpts() -> LogExcerpts {
+    let log_dir = get_oculus_local_dir();
+    let service_files = list_sorted_logs(&log_dir, "Service_", ".txt");
+    let (timing_abort_rates, timing_abort_file) = scan_recent_timing_aborts(&service_files, 5);
+    let (_recent_cnt, crash_dumps) = collect_breakpad_dumps();
+
+    let mut service_excerpt = Vec::new();
+    let mut service_excerpt_file = String::new();
+    for (cand, _) in service_files.iter().take(5) {
+        if let Ok(txt) = fs::read_to_string(cand) {
+            if txt.trim().is_empty() {
+                continue;
+            }
+            service_excerpt_file = cand
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Service.txt")
+                .to_string();
+            let mut matched: Vec<String> = txt
+                .lines()
+                .filter(|line| {
+                    line.contains("{!ERROR!}")
+                        || line.contains("No timing info")
+                        || line.contains("FPSSettingsController")
+                        || line.contains("ScalabilityManager")
+                        || line.contains("Starting streaming session")
+                        || line.contains("restart_service")
+                        || line.contains("RemoteHeadset/RefreshRate")
+                        || line.contains("ActiveSession")
+                })
+                .map(|l| l.to_string())
+                .collect();
+            let start = matched.len().saturating_sub(60);
+            service_excerpt = matched.split_off(start);
+            break;
+        }
+    }
+
+    let client_files = list_sorted_logs(&log_dir, "Client_", ".txt");
+    let mut client_tail = Vec::new();
+    let mut client_tail_file = String::new();
+    for (cand, _) in client_files.iter().take(5) {
+        if let Ok(txt) = fs::read_to_string(cand) {
+            if txt.trim().is_empty() {
+                continue;
+            }
+            client_tail_file = cand
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Client.txt")
+                .to_string();
+            let mut lines: Vec<String> = txt.lines().map(|l| l.to_string()).collect();
+            let start = lines.len().saturating_sub(30);
+            client_tail = lines.split_off(start);
+            break;
+        }
+    }
+
+    LogExcerpts {
+        timing_abort_rates,
+        timing_abort_file,
+        crash_dumps,
+        service_excerpt,
+        service_excerpt_file,
+        client_tail,
+        client_tail_file,
+    }
+}
+
+pub fn diagnose_latest_log() -> DiagnoseReport {
+    let log_dir = get_oculus_local_dir();
+    if !log_dir.is_dir() {
+        return DiagnoseReport {
+            found: false,
+            error: Some(format!("Cannot read log directory {}", log_dir.display())),
+            log_path: String::new(),
+            sessions: Vec::new(),
+            encoder_backup_drops: 0,
+            timing_abort_rates: Vec::new(),
+            recent_crash_dumps: 0,
+            windows: Vec::new(),
+            findings: Vec::new(),
+        };
+    }
+
+    let files = list_sorted_logs(&log_dir, "Service_", ".txt");
 
     if files.is_empty() {
         return DiagnoseReport {
@@ -228,24 +392,15 @@ pub fn diagnose_latest_log() -> DiagnoseReport {
             log_path: String::new(),
             sessions: Vec::new(),
             encoder_backup_drops: 0,
+            timing_abort_rates: Vec::new(),
+            recent_crash_dumps: 0,
             windows: Vec::new(),
             findings: Vec::new(),
         };
     }
 
-    let mut latest_timing_errors = Vec::new();
-    let mut latest_log_name = String::new();
-    for (cand, _) in &files {
-        if let Ok(txt) = fs::read_to_string(cand) {
-            latest_timing_errors = extract_timing_abort_rates(&txt);
-            latest_log_name = cand
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("Service.txt")
-                .to_string();
-            break;
-        }
-    }
+    let (latest_timing_errors, latest_log_name) = scan_recent_timing_aborts(&files, 5);
+    let (recent_crash_dumps, _) = collect_breakpad_dumps();
 
     let mut chosen: Option<(PathBuf, String)> = None;
     for (cand, _) in files.iter().take(5) {
@@ -253,6 +408,17 @@ pub fn diagnose_latest_log() -> DiagnoseReport {
             if txt.contains("oculus_pc_xrs_stats_event") && txt.contains("num_completed_frames") {
                 chosen = Some((cand.clone(), txt));
                 break;
+            }
+        }
+    }
+
+    if chosen.is_none() {
+        for (cand, _) in &files {
+            if let Ok(txt) = fs::read_to_string(cand) {
+                if !txt.trim().is_empty() {
+                    chosen = Some((cand.clone(), txt));
+                    break;
+                }
             }
         }
     }
@@ -276,17 +442,21 @@ pub fn diagnose_latest_log() -> DiagnoseReport {
             log_path: String::new(),
             sessions: Vec::new(),
             encoder_backup_drops: 0,
+            timing_abort_rates: latest_timing_errors,
+            recent_crash_dumps,
             windows: Vec::new(),
             findings: Vec::new(),
         };
     };
 
-    analyze_log_text(
+    let mut rep = analyze_log_text(
         &target_path.to_string_lossy(),
         &txt,
         &latest_timing_errors,
         &latest_log_name,
-    )
+    );
+    rep.recent_crash_dumps = recent_crash_dumps;
+    rep
 }
 
 pub fn format_diagnose_report(diag: &DiagnoseReport) -> String {
@@ -299,8 +469,8 @@ pub fn format_diagnose_report(diag: &DiagnoseReport) -> String {
     let mut lines = vec![
         format!("Log: {}", diag.log_path),
         format!(
-            "Total 'encoder backup' drops in log: {}",
-            diag.encoder_backup_drops
+            "Total 'encoder backup' drops in log: {} | Recent crash dumps (7d): {}",
+            diag.encoder_backup_drops, diag.recent_crash_dumps
         ),
     ];
     if let Some(last_sess) = diag.sessions.last() {
@@ -366,6 +536,27 @@ mod tests {
         assert_eq!(rep.windows.len(), 1);
         assert_eq!(rep.windows[0].fps, 104);
         assert!(rep.findings[0].contains("TIMING CONFIG MISMATCH"));
+        assert!(rep.findings[0].contains("Link won't launch? Repair"));
         assert!(rep.findings[0].contains("--fix-launch"));
+        assert_eq!(rep.timing_abort_rates, vec![104]);
+    }
+
+    #[test]
+    fn scans_multiple_service_logs_skipping_empty_newest() {
+        let base = std::env::temp_dir().join(format!("unlinked_diag_multi_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let empty = base.join("Service_newest.txt");
+        let older = base.join("Service_older.txt");
+        fs::write(&empty, "").unwrap();
+        fs::write(&older, "ScalabilityManager.cpp:353 -- No timing info for 90\nNo timing info for 104\n").unwrap();
+        let files = vec![
+            (empty, SystemTime::now()),
+            (older, SystemTime::now() - Duration::from_secs(10)),
+        ];
+        let (rates, fname) = scan_recent_timing_aborts(&files, 5);
+        let _ = fs::remove_dir_all(&base);
+        assert_eq!(rates, vec![90, 104]);
+        assert_eq!(fname, "Service_older.txt");
     }
 }

@@ -4,6 +4,7 @@ mod capnp;
 mod config;
 mod diagnostics;
 mod gui;
+mod logger;
 mod ops;
 mod win32;
 
@@ -31,6 +32,8 @@ struct CliArgs {
     status: bool,
     diagnose: bool,
     check_ui: bool,
+    export_log: bool,
+    export_log_path: Option<String>,
     no_restart: bool,
     force: bool,
     asar: Option<String>,
@@ -49,6 +52,7 @@ impl CliArgs {
             || self.status
             || self.diagnose
             || self.check_ui
+            || self.export_log
     }
 }
 
@@ -67,6 +71,8 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
         status: false,
         diagnose: false,
         check_ui: false,
+        export_log: false,
+        export_log_path: None,
         no_restart: false,
         force: false,
         asar: None,
@@ -89,6 +95,15 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
             "--status" => args.status = true,
             "--diagnose" => args.diagnose = true,
             "--check-ui" => args.check_ui = true,
+            "--export-log" => {
+                args.export_log = true;
+                if let Some(val) = next() {
+                    if !val.starts_with('-') {
+                        args.export_log_path = Some(val);
+                        i += 1;
+                    }
+                }
+            }
             "--no-restart" => args.no_restart = true,
             "--force" => args.force = true,
             "--asar" => {
@@ -138,13 +153,14 @@ OPTIONS:
       --install       Install the Meta Horizon Link patch (verifies headset and installs timing module if connected over ADB)
       --remove        Remove the patch, restore app.asar.bak, and reset overrides (also accepts --reset)
       --fix-launch    Fix Meta Horizon Link failing to launch (clears RefreshRate and restarts OVRService)
-      --status        Show patch, OVRService, app.asar, and connected headset status
-      --diagnose      Analyze latest OVRService log for bottlenecks and timing aborts
-      --check-ui      Print JSON status for app.asar V2 patches
-      --no-restart    Skip restarting OVRService
-      --force         Bypass Quest 1 / Quest Pro boot & overclock safety check during --install
-      --asar <PATH>   Explicit path to app.asar
-      --adb <PATH>    Explicit path to adb.exe
+      --status            Show patch, OVRService, app.asar, and connected headset status
+      --diagnose          Analyze latest OVRService log for bottlenecks and timing aborts
+      --check-ui          Print JSON status for app.asar V2 patches
+      --export-log [PATH] Export a full redacted support log (defaults to Desktop)
+      --no-restart        Skip restarting OVRService
+      --force             Bypass Quest 1 / Quest Pro boot & overclock safety check during --install
+      --asar <PATH>       Explicit path to app.asar
+      --adb <PATH>        Explicit path to adb.exe
 
 NOTES:
   Quest 1 90/104 Hz boot patch: {Q1_DISCORD_URL} ({Q1_DISCORD_CHANNEL})
@@ -165,6 +181,7 @@ fn main() {
     };
 
     if let Some(ref ops_path) = args.elevated_ops {
+        logger::log_event("ELEVATED", &format!("Executing elevated ops from {ops_path}"));
         let code = match fs::read_to_string(ops_path)
             .map_err(|e| format!("Failed to read elevated task file: {e}"))
             .and_then(|s| {
@@ -173,6 +190,7 @@ fn main() {
             }) {
             Ok(ops) => {
                 let res = execute_elevated_ops_direct(&ops);
+                logger::log_lines("ELEVATED", &res.messages);
                 if let Some(ref out_path) = args.elevated_out {
                     let _ = fs::write(out_path, serde_json::to_string(&res).unwrap_or_default());
                 } else {
@@ -183,6 +201,7 @@ fn main() {
                 if res.ok { 0 } else { 1 }
             }
             Err(err) => {
+                logger::log_event("ELEVATED", &err);
                 if let Some(ref out_path) = args.elevated_out {
                     let payload = serde_json::json!({ "ok": false, "messages": [err] });
                     let _ = fs::write(out_path, payload.to_string());
@@ -206,6 +225,13 @@ fn main() {
     }
 
     let asar_path = find_app_asar(args.asar.as_deref());
+    logger::log_event(
+        "STARTUP",
+        &format!(
+            "{APP_TITLE} v{APP_VERSION} args={raw_args:?} asar={}",
+            asar_path.display()
+        ),
+    );
 
     if args.gui || !args.has_any_action() {
         if !args.gui && (args.no_restart || args.force) {
@@ -233,6 +259,20 @@ fn main() {
         let diag = diagnose_latest_log();
         println!("{}", format_diagnose_report(&diag));
         return;
+    }
+
+    if args.export_log {
+        let out_override = args.export_log_path.as_deref().map(std::path::Path::new);
+        match logger::export_support_log(&asar_path, args.adb.as_deref(), out_override) {
+            Ok(p) => {
+                println!("Support log saved to: {}", p.display());
+                return;
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                process::exit(1);
+            }
+        }
     }
 
     if args.install {
@@ -272,5 +312,19 @@ mod tests {
         assert!(parse_args(&["--fix-launch".to_string()]).unwrap().has_any_action());
         assert!(!parse_args(&["--no-restart".to_string()]).unwrap().has_any_action());
         assert!(parse_args(&["--install".to_string(), "--remove".to_string()]).is_err());
+
+        let exp_default = parse_args(&["--export-log".to_string()]).unwrap();
+        assert!(exp_default.export_log);
+        assert!(exp_default.export_log_path.is_none());
+        assert!(exp_default.has_any_action());
+
+        let exp_custom = parse_args(&["--export-log".to_string(), "out.txt".to_string()]).unwrap();
+        assert!(exp_custom.export_log);
+        assert_eq!(exp_custom.export_log_path.as_deref(), Some("out.txt"));
+
+        let exp_before_flag = parse_args(&["--export-log".to_string(), "--status".to_string()]).unwrap();
+        assert!(exp_before_flag.export_log);
+        assert!(exp_before_flag.export_log_path.is_none());
+        assert!(exp_before_flag.status);
     }
 }
