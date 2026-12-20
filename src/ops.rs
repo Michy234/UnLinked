@@ -2,7 +2,7 @@ use serde::Serialize;
 use std::path::Path;
 
 use crate::adb::{
-    apply_q3_refresh_props, clear_q3_refresh_props, deploy_q1_timing_module,
+    apply_headset_refresh_props, clear_q3_refresh_props, deploy_q1_timing_module,
     deploy_qpro_timing_module, detect_adb_headset, enable_all_refresh_rates_adb,
     reboot_headset_adb, remove_headset_timing_module_if_connected, AdbStatus,
 };
@@ -432,7 +432,7 @@ pub fn install_patch_for_target(
                 .refresh_rate
                 .filter(|&h| (Q3_MIN_HZ..=Q3_MAX_HZ).contains(&h))
             {
-                apply_q3_refresh_props(adb_path, hz)
+                apply_headset_refresh_props(adb_path, hz)
             } else {
                 enable_all_refresh_rates_adb(adb_path)
             };
@@ -601,6 +601,15 @@ pub fn install_patch_for_target(
             Ok(m) => logs.push(m),
             Err(e) => logs.push(format!("Warning: {e}")),
         }
+        if let Some(hz) = current_reg.refresh_rate.filter(|&h| (Q3_MIN_HZ..=180).contains(&h)) {
+            let is_non_std = (dev_code == "monterey" && hz > 72) || (dev_code == "seacliff" && hz > 90);
+            if is_non_std {
+                match apply_headset_refresh_props(adb_path, hz) {
+                    Ok(m) => logs.push(m),
+                    Err(e) => logs.push(format!("Warning: {e}")),
+                }
+            }
+        }
 
         (fam, rates)
     };
@@ -625,12 +634,18 @@ pub fn install_patch_for_target(
         "Installed Meta Horizon Client refresh rate hook ({extra_rates:?} Hz)."
     ));
 
-    let mut elev_ops = ElevatedOps::default();
-    let mut needs_elev = false;
+    match hook::extract_hook_dll() {
+        Ok(p) => logs.push(format!("Extracted session hook DLL to {}.", p.display())),
+        Err(e) => logs.push(format!("Warning extracting session hook DLL: {e}")),
+    }
+
+    let mut elev_ops = ElevatedOps {
+        inject_hook: true,
+        ..Default::default()
+    };
     if asar_info.pending > 0 {
         elev_ops.asar_action = Some("patch".to_string());
         elev_ops.asar_path = Some(asar_path.to_string_lossy().to_string());
-        needs_elev = true;
     } else {
         logs.push(format!(
             "Meta Horizon UI is already patched (V2 {}/{}).",
@@ -641,10 +656,9 @@ pub fn install_patch_for_target(
     if restart_service {
         elev_ops.kill_client = true;
         elev_ops.restart_service = true;
-        needs_elev = true;
     }
 
-    if needs_elev {
+    {
         match run_elevated_ops(&elev_ops) {
             Ok(msgs) => logs.extend(msgs),
             Err(err_msg) => {
@@ -954,15 +968,15 @@ pub fn set_hz_action(hz: u32, adb_path: Option<&str>) -> (bool, Vec<String>) {
     }
 
     let adb_info = detect_adb_headset(adb_path);
-    if adb_info.connected && adb_info.device_code.as_deref() == Some("eureka") {
-        match apply_q3_refresh_props(adb_path, hz) {
+    if adb_info.connected && adb_info.supported {
+        match apply_headset_refresh_props(adb_path, hz) {
             Ok(m) => logs.push(m),
             Err(e) => logs.push(format!("Warning: {e}")),
         }
-    } else if hz > 120 {
+    } else if hz > 72 {
         let scaling = if hz > Q3_SCALING_THRESHOLD_HZ { 1 } else { 0 };
         logs.push(format!(
-            "Note: Connect Quest 3 over ADB to apply debug.oculus.refreshRate={hz} and debug.oculus.forceDisplayScaling={scaling}."
+            "Note: Connect headset over ADB to apply debug.oculus.refreshRate={hz} (and forceDisplayScaling={scaling} on Quest 3)."
         ));
     }
 

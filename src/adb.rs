@@ -820,10 +820,10 @@ pub fn reboot_headset_adb(
     }
 }
 
-pub fn apply_q3_refresh_props(adb_override: Option<&str>, hz: u32) -> Result<String, String> {
+pub fn apply_headset_refresh_props(adb_override: Option<&str>, hz: u32) -> Result<String, String> {
     if !(Q3_MIN_HZ..=Q3_MAX_HZ).contains(&hz) {
         return Err(format!(
-            "Refresh rate {hz} Hz is outside the supported Quest 3 range ({Q3_MIN_HZ}-{Q3_MAX_HZ} Hz)."
+            "Refresh rate {hz} Hz is outside the valid range ({Q3_MIN_HZ}-{Q3_MAX_HZ} Hz)."
         ));
     }
     let info = detect_adb_headset(adb_override);
@@ -833,32 +833,56 @@ pub fn apply_q3_refresh_props(adb_override: Option<&str>, hz: u32) -> Result<Str
             info.error.unwrap_or_else(|| "no headset connected".to_string())
         ));
     }
-    if info.device_code.as_deref() != Some("eureka") {
-        return Err(format!(
-            "Connected device is {} ({}). Quest 3 display props only apply to Meta Quest 3 (eureka).",
-            info.device_name.as_deref().unwrap_or("unknown"),
-            info.device_code.as_deref().unwrap_or("unknown")
-        ));
-    }
-
-    let scaling = if hz > Q3_SCALING_THRESHOLD_HZ { 1 } else { 0 };
+    let dev_code = info.device_code.as_deref().unwrap_or("");
     let adb = PathBuf::from(info.adb_path.as_deref().unwrap_or("adb.exe"));
     let serial = info.serial.as_deref().unwrap_or("");
-    let cmd = format!(
-        "setprop debug.oculus.allRefreshRates 1 && setprop debug.oculus.refreshRate {hz} && setprop debug.oculus.forceDisplayScaling {scaling}"
-    );
-    let (rc, out) = run_adb(&adb, &["shell", &cmd], Some(serial), 10)?;
-    if rc != 0 {
-        return Err(format!("Failed to apply Quest 3 ADB props on {serial}: {out}"));
+
+    match dev_code {
+        "eureka" => {
+            let scaling = if hz > Q3_SCALING_THRESHOLD_HZ { 1 } else { 0 };
+            let cmd = format!(
+                "setprop debug.oculus.allRefreshRates 1 && setprop debug.oculus.refreshRate {hz} && setprop debug.oculus.forceDisplayScaling {scaling}"
+            );
+            let (rc, out) = run_adb(&adb, &["shell", &cmd], Some(serial), 10)?;
+            if rc != 0 {
+                return Err(format!("Failed to apply Quest 3 ADB props on {serial}: {out}"));
+            }
+            let res_label = if scaling == 1 {
+                "scaled 3104x1664"
+            } else {
+                "native 4128x2208"
+            };
+            Ok(format!(
+                "Quest 3 [{serial}] props set: refreshRate={hz}, allRefreshRates=1, forceDisplayScaling={scaling} ({res_label})."
+            ))
+        }
+        "monterey" | "seacliff" => {
+            let label = if dev_code == "monterey" {
+                "Quest 1"
+            } else {
+                "Quest Pro"
+            };
+            let cmd = format!(
+                "setprop debug.oculus.allRefreshRates 1 && setprop debug.oculus.refreshRate {hz}; \
+                 setprop debug.sf.refresh_rate {hz} 2>/dev/null || true; \
+                 settings put global peak_refresh_rate {hz} 2>/dev/null || true; \
+                 settings put global min_refresh_rate {hz} 2>/dev/null || true; \
+                 settings put system peak_refresh_rate {hz} 2>/dev/null || true; \
+                 settings put system min_refresh_rate {hz} 2>/dev/null || true"
+            );
+            let (rc, out) = run_adb(&adb, &["shell", &cmd], Some(serial), 10)?;
+            if rc != 0 {
+                return Err(format!("Failed to apply {label} ADB props on {serial}: {out}"));
+            }
+            Ok(format!(
+                "{label} [{serial}] props set: refreshRate={hz}, allRefreshRates=1."
+            ))
+        }
+        other => Err(format!(
+            "Connected device is {} ({other}). Supported headsets: Quest 1, Quest Pro, Quest 3.",
+            info.device_name.as_deref().unwrap_or("unknown")
+        )),
     }
-    let res_label = if scaling == 1 {
-        "scaled 3104x1664"
-    } else {
-        "native 4128x2208"
-    };
-    Ok(format!(
-        "Quest 3 [{serial}] props set: refreshRate={hz}, allRefreshRates=1, forceDisplayScaling={scaling} ({res_label})."
-    ))
 }
 
 pub fn clear_q3_refresh_props(adb_override: Option<&str>) -> Option<String> {

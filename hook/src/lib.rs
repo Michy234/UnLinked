@@ -2,17 +2,20 @@ pub mod detour;
 pub mod scanner;
 
 use std::cell::RefCell;
+use std::env;
 use std::ffi::OsString;
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::ptr;
 use std::slice;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{
@@ -100,6 +103,12 @@ static ORIG_DISCO_SERIALIZE_ENCODER_PARAMS: AtomicUsize = AtomicUsize::new(0);
 static ORIG_DISCO_SEND_GPU_CHANNEL_CREATE: AtomicUsize = AtomicUsize::new(0);
 static LAST_BEST_NATIVE_HZ: AtomicU32 = AtomicU32::new(120);
 static LAST_SYNTH_HZ: AtomicU32 = AtomicU32::new(0);
+static LAST_ADB_SYNC_HZ: AtomicU32 = AtomicU32::new(0);
+static LAST_ADB_SYNC_MS: AtomicU64 = AtomicU64::new(0);
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const Q3_SCALING_THRESHOLD_HZ: u32 = 207;
+const ADB_SYNC_DEDUPE_MS: u64 = 3_000;
 
 const MAX_CAPNP_SLOTS: usize = 2;
 static ORIG_FIND: [AtomicUsize; MAX_CAPNP_SLOTS] = [AtomicUsize::new(0), AtomicUsize::new(0)];
@@ -118,17 +127,247 @@ thread_local! {
     static PENDING_RESTORE: RefCell<Option<PendingRestore>> = const { RefCell::new(None) };
 }
 
-fn log_path() -> PathBuf {
+fn dll_dir() -> Option<PathBuf> {
     let hmod = DLL_MODULE.load(Ordering::Relaxed) as HMODULE;
     let mut buf = [0u16; 1024];
     let len = unsafe { GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as u32) } as usize;
     if len > 0 && len < buf.len() {
         let p = PathBuf::from(OsString::from_wide(&buf[..len]));
-        if let Some(dir) = p.parent() {
-            return dir.join("ovr_timing_hook.log");
+        return p.parent().map(|d| d.to_path_buf());
+    }
+    None
+}
+
+fn log_path() -> PathBuf {
+    dll_dir()
+        .map(|d| d.join("ovr_timing_hook.log"))
+        .unwrap_or_else(|| PathBuf::from("ovr_timing_hook.log"))
+}
+
+fn extract_json_string_field(raw: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let key_pos = raw.find(&needle)?;
+    let rest = raw[key_pos + needle.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '\\' => out.push('\\'),
+                '"' => out.push('"'),
+                '/' => out.push('/'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => out.push(other),
+            },
+            other => out.push(other),
         }
     }
-    PathBuf::from("ovr_timing_hook.log")
+    None
+}
+
+fn find_adb_exe() -> Option<PathBuf> {
+    if let Some(dir) = dll_dir() {
+        let cfg_path = dir.join("meta_link_hz_config.json");
+        if let Ok(raw) = fs::read_to_string(&cfg_path) {
+            if let Some(adb_str) = extract_json_string_field(&raw, "adbPath") {
+                let p = PathBuf::from(adb_str.trim());
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        let local_adb = dir.join("adb.exe");
+        if local_adb.is_file() {
+            return Some(local_adb);
+        }
+    }
+
+    if let Ok(env_adb) = env::var("ADB_PATH") {
+        let p = PathBuf::from(env_adb.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    if let Ok(path_var) = env::var("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let p = dir.join("adb.exe");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+
+    let mut cands = Vec::new();
+    if let Ok(local_app) = env::var("LOCALAPPDATA") {
+        let la = PathBuf::from(local_app);
+        cands.push(la.join("Android").join("Sdk").join("platform-tools").join("adb.exe"));
+        cands.push(la.join("SideQuest").join("platform-tools").join("adb.exe"));
+    }
+    if let Ok(profile) = env::var("USERPROFILE") {
+        cands.push(PathBuf::from(profile).join("platform-tools").join("adb.exe"));
+    }
+    cands.push(PathBuf::from(r"C:\platform-tools\adb.exe"));
+
+    cands.into_iter().find(|p| p.is_file())
+}
+
+fn run_adb_bounded(adb: &Path, args: &[&str], timeout_secs: u64) -> Result<(i32, String), String> {
+    let mut cmd = Command::new(adb);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("spawn adb failed: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("adb timed out after {timeout_secs}s"));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(40)),
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("adb wait failed: {e}"));
+            }
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("adb output failed: {e}"))?;
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let err_txt = String::from_utf8_lossy(&out.stderr);
+    if !err_txt.trim().is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&err_txt);
+    }
+    Ok((out.status.code().unwrap_or(-1), text.trim().to_string()))
+}
+
+fn parse_preferred_quest_serial(devices_out: &str) -> Option<String> {
+    for line in devices_out.lines().skip(1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(serial) = parts.next() else { continue };
+        let Some(state) = parts.next() else { continue };
+        if state != "device" {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("device:monterey")
+            || lower.contains("device:seacliff")
+            || lower.contains("device:eureka")
+            || lower.contains("product:vr_monterey")
+            || lower.contains("product:seacliff")
+            || lower.contains("product:eureka")
+        {
+            return Some(serial.to_string());
+        }
+    }
+    None
+}
+
+fn build_adb_sync_shell_cmd(hz: u32, force_non_standard: bool) -> String {
+    let scaling = if hz > Q3_SCALING_THRESHOLD_HZ { 1 } else { 0 };
+    let force_flag = if force_non_standard { 1 } else { 0 };
+    format!(
+        "DEV=$(getprop ro.product.device); \
+         NEED={force_flag}; \
+         if [ \"$DEV\" = \"monterey\" ] && [ {hz} -gt 72 ]; then NEED=1; fi; \
+         if [ \"$DEV\" = \"seacliff\" ] && [ {hz} -gt 90 ]; then NEED=1; fi; \
+         if [ \"$DEV\" = \"eureka\" ] && [ {hz} -gt 120 ]; then NEED=1; fi; \
+         if [ \"$NEED\" != \"1\" ]; then echo SKIP:$DEV:{hz}; exit 0; fi; \
+         setprop debug.oculus.allRefreshRates 1; \
+         setprop debug.oculus.refreshRate {hz}; \
+         if [ \"$DEV\" = \"eureka\" ]; then \
+           setprop debug.oculus.forceDisplayScaling {scaling}; \
+         elif [ \"$DEV\" = \"monterey\" ] || [ \"$DEV\" = \"seacliff\" ]; then \
+           setprop debug.sf.refresh_rate {hz} 2>/dev/null || true; \
+           settings put global peak_refresh_rate {hz} 2>/dev/null || true; \
+           settings put global min_refresh_rate {hz} 2>/dev/null || true; \
+           settings put system peak_refresh_rate {hz} 2>/dev/null || true; \
+           settings put system min_refresh_rate {hz} 2>/dev/null || true; \
+         fi; \
+         echo OK:$DEV:{hz}:{scaling}"
+    )
+}
+
+fn should_trigger_adb_sync(hz: u32, exact_found: bool) -> bool {
+    if !(45..=240).contains(&hz) {
+        return false;
+    }
+    if exact_found && hz <= 72 {
+        return false;
+    }
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let prev_hz = LAST_ADB_SYNC_HZ.load(Ordering::Acquire);
+    let prev_ms = LAST_ADB_SYNC_MS.load(Ordering::Acquire);
+    if prev_hz == hz && now_ms.saturating_sub(prev_ms) < ADB_SYNC_DEDUPE_MS {
+        return false;
+    }
+    LAST_ADB_SYNC_HZ.store(hz, Ordering::Release);
+    LAST_ADB_SYNC_MS.store(now_ms, Ordering::Release);
+    true
+}
+
+fn maybe_sync_headset_adb_async(tag: &str, hz: u32, exact_found: bool) {
+    if !should_trigger_adb_sync(hz, exact_found) {
+        return;
+    }
+    let tag = tag.to_string();
+    let force_non_standard = !exact_found;
+    let _ = thread::spawn(move || {
+        let Some(adb) = find_adb_exe() else {
+            log_line(&format!("{tag}: ADB sync skipped for {hz} Hz (adb.exe not found)"));
+            return;
+        };
+        let Ok((rc, dev_out)) = run_adb_bounded(&adb, &["devices", "-l"], 4) else {
+            log_line(&format!("{tag}: ADB devices failed for {hz} Hz"));
+            return;
+        };
+        if rc != 0 {
+            log_line(&format!("{tag}: ADB devices rc={rc}: {dev_out}"));
+            return;
+        }
+        let Some(serial) = parse_preferred_quest_serial(&dev_out) else {
+            log_line(&format!("{tag}: ADB sync skipped for {hz} Hz (no Quest connected)"));
+            return;
+        };
+        let shell_cmd = build_adb_sync_shell_cmd(hz, force_non_standard);
+        match run_adb_bounded(&adb, &["-s", &serial, "shell", &shell_cmd], 5) {
+            Ok((0, out)) if out.contains("SKIP:") => {
+                log_line(&format!("{tag}: ADB sync skipped (standard rate): {out}"));
+            }
+            Ok((0, out)) => {
+                log_line(&format!("{tag}: ADB sync ok [{serial}]: {out}"));
+            }
+            Ok((code, out)) => {
+                log_line(&format!("{tag}: ADB sync failed [{serial}] rc={code}: {out}"));
+            }
+            Err(e) => {
+                log_line(&format!("{tag}: ADB sync error [{serial}] for {hz} Hz: {e}"));
+            }
+        }
+    });
 }
 
 fn log_line(msg: &str) {
@@ -295,11 +534,13 @@ unsafe fn handle_scalability_init(
 
     if exact_found {
         LAST_SYNTH_HZ.store(0, Ordering::Release);
+        maybe_sync_headset_adb_async(tag, requested_hz, true);
         orig(this, rates_span, hmd_desc);
         return;
     }
 
     LAST_SYNTH_HZ.store(requested_hz, Ordering::Release);
+    maybe_sync_headset_adb_async(tag, requested_hz, false);
 
     let scaled = scale_packed_vsync_us(best.vsync_us, best.hz, requested_hz);
     let low_us = scaled & 0xFFFF;
@@ -877,4 +1118,47 @@ pub extern "system" fn DllMain(hinst: HMODULE, reason: u32, _reserved: *mut core
     }
     let _ = CloseHandle;
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_json_adb_path_and_quest_serial() {
+        let sample = r#"{
+  "extraRates": [72, 90, 104],
+  "adbPath": "D:\\platform-tools\\adb.exe",
+  "activeHz": 207
+}"#;
+        assert_eq!(
+            extract_json_string_field(sample, "adbPath").as_deref(),
+            Some(r"D:\platform-tools\adb.exe")
+        );
+        let devs = "List of devices attached\n\
+            PHONE1 device product:pixel device:sailfish\n\
+            1PASH9 device product:vr_monterey device:monterey\n";
+        assert_eq!(parse_preferred_quest_serial(devs).as_deref(), Some("1PASH9"));
+        let devs_q3 = "List of devices attached\n\
+            2G0YC1 device product:eureka device:eureka\n";
+        assert_eq!(parse_preferred_quest_serial(devs_q3).as_deref(), Some("2G0YC1"));
+        let devs_qp = "List of devices attached\n\
+            2G0YC2 device product:seacliff device:seacliff\n";
+        assert_eq!(parse_preferred_quest_serial(devs_qp).as_deref(), Some("2G0YC2"));
+    }
+
+    #[test]
+    fn adb_sync_cmd_handles_all_three_headsets_and_scaling() {
+        let cmd_207 = build_adb_sync_shell_cmd(207, false);
+        assert!(cmd_207.contains("monterey"));
+        assert!(cmd_207.contains("seacliff"));
+        assert!(cmd_207.contains("eureka"));
+        assert!(cmd_207.contains("forceDisplayScaling 0"));
+        assert!(cmd_207.contains("debug.oculus.refreshRate 207"));
+
+        let cmd_240 = build_adb_sync_shell_cmd(240, true);
+        assert!(cmd_240.contains("NEED=1;"));
+        assert!(cmd_240.contains("forceDisplayScaling 1"));
+        assert!(cmd_240.contains("settings put system peak_refresh_rate 240"));
+    }
 }

@@ -182,10 +182,59 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
     return payload;
   };
 
+  function resolveAdbExe(cfg) {
+    var cands = [];
+    if (cfg && typeof cfg.adbPath === "string" && cfg.adbPath.trim()) {
+      cands.push(cfg.adbPath.trim());
+    }
+    cands.push(path.join(oculusDir, "adb.exe"));
+    var pathVar = process.env.PATH || "";
+    pathVar.split(path.delimiter).forEach(function (dir) {
+      if (dir && dir.trim()) cands.push(path.join(dir.trim(), "adb.exe"));
+    });
+    if (process.env.LOCALAPPDATA) {
+      cands.push(path.join(process.env.LOCALAPPDATA, "Android", "Sdk", "platform-tools", "adb.exe"));
+      cands.push(path.join(process.env.LOCALAPPDATA, "SideQuest", "platform-tools", "adb.exe"));
+    }
+    if (process.env.USERPROFILE) {
+      cands.push(path.join(process.env.USERPROFILE, "platform-tools", "adb.exe"));
+    }
+    cands.push("C:\\platform-tools\\adb.exe");
+    for (var i = 0; i < cands.length; i++) {
+      try {
+        if (fs.existsSync(cands[i])) return cands[i];
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function pickQuestSerial(devicesOut) {
+    var lines = String(devicesOut || "").split(/\r?\n/).slice(1);
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) continue;
+      var parts = line.split(/\s+/);
+      if (parts.length < 2 || parts[1] !== "device") continue;
+      var low = line.toLowerCase();
+      if (
+        low.indexOf("device:monterey") >= 0 ||
+        low.indexOf("device:seacliff") >= 0 ||
+        low.indexOf("device:eureka") >= 0 ||
+        low.indexOf("product:vr_monterey") >= 0 ||
+        low.indexOf("product:seacliff") >= 0 ||
+        low.indexOf("product:eureka") >= 0
+      ) {
+        return parts[0];
+      }
+    }
+    return null;
+  }
+
   function syncHeadsetAdb(cfg, hz) {
     try {
-      if (!cfg || typeof cfg.adbPath !== "string" || !cfg.adbPath || !fs.existsSync(cfg.adbPath)) {
-        logHook("adb sync skipped (no valid adbPath in config)");
+      var adbExe = resolveAdbExe(cfg);
+      if (!adbExe) {
+        logHook("adb sync skipped (adb.exe not found)");
         return;
       }
       var scaling = scalingForHz(hz);
@@ -195,20 +244,32 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         "setprop debug.oculus.refreshRate " + hz + "; " +
         "if [ \"$DEV\" = \"eureka\" ]; then " +
         "setprop debug.oculus.forceDisplayScaling " + scaling + "; " +
-        "else " +
-        "setprop debug.sf.refresh_rate " + hz + "; " +
-        "settings put global peak_refresh_rate " + hz + "; " +
-        "settings put global min_refresh_rate " + hz + "; " +
+        "elif [ \"$DEV\" = \"monterey\" ] || [ \"$DEV\" = \"seacliff\" ]; then " +
+        "setprop debug.sf.refresh_rate " + hz + " 2>/dev/null || true; " +
+        "settings put global peak_refresh_rate " + hz + " 2>/dev/null || true; " +
+        "settings put global min_refresh_rate " + hz + " 2>/dev/null || true; " +
+        "settings put system peak_refresh_rate " + hz + " 2>/dev/null || true; " +
+        "settings put system min_refresh_rate " + hz + " 2>/dev/null || true; " +
         "fi; " +
-        "settings put system peak_refresh_rate " + hz + "; " +
-        "settings put system min_refresh_rate " + hz;
+        "echo OK:$DEV:" + hz + ":" + scaling;
 
-      cp.execFile(cfg.adbPath, ["shell", cmd], { windowsHide: true, timeout: 4500 }, function (err, _stdout, stderr) {
-        if (err) {
-          logHook("adb sync failed for " + hz + "Hz (scaling=" + scaling + "): " + (err.message || err) + (stderr ? " | " + String(stderr).trim() : ""));
-        } else {
-          logHook("adb sync ok for " + hz + "Hz (forceDisplayScaling=" + scaling + " for eureka)");
+      cp.execFile(adbExe, ["devices", "-l"], { windowsHide: true, timeout: 3000 }, function (devErr, devOut) {
+        if (devErr) {
+          logHook("adb devices failed for " + hz + "Hz: " + (devErr.message || devErr));
+          return;
         }
+        var serial = pickQuestSerial(devOut);
+        if (!serial) {
+          logHook("adb sync skipped for " + hz + "Hz (no Quest connected)");
+          return;
+        }
+        cp.execFile(adbExe, ["-s", serial, "shell", cmd], { windowsHide: true, timeout: 4500 }, function (err, stdout, stderr) {
+          if (err) {
+            logHook("adb sync failed [" + serial + "] for " + hz + "Hz: " + (err.message || err) + (stderr ? " | " + String(stderr).trim() : ""));
+          } else {
+            logHook("adb sync ok [" + serial + "] " + String(stdout || "").trim());
+          }
+        });
       });
     } catch (e) {
       logHook("adb sync error: " + (e && e.message ? e.message : e));
@@ -1279,6 +1340,11 @@ mod tests {
         assert!(HOOK_JS_SOURCE.contains("[144, 165, 200, 207, 240]"));
         assert!(HOOK_JS_SOURCE.contains("SCALING_THRESHOLD_HZ = 207"));
         assert!(HOOK_JS_SOURCE.contains("forceDisplayScaling"));
+        assert!(HOOK_JS_SOURCE.contains("resolveAdbExe"));
+        assert!(HOOK_JS_SOURCE.contains("pickQuestSerial"));
+        assert!(HOOK_JS_SOURCE.contains("device:monterey"));
+        assert!(HOOK_JS_SOURCE.contains("device:seacliff"));
+        assert!(HOOK_JS_SOURCE.contains("device:eureka"));
         assert!(HOOK_JS_SOURCE.contains("q3-custom-hz-box"));
         assert!(HOOK_JS_SOURCE.contains("Custom Hz"));
         assert_eq!(
