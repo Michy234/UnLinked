@@ -73,6 +73,10 @@ The standalone executable is written to `target\release\UnLinked.exe`.
 
 Built with the Gemini (Gemini 4 Neon) AI model and supervised by Michy234, with bug fixes contributed in pull request #1 by `bobbyjhonnu-afk`, and Quest Pro 100-180 Hz display overclock support built around [CreoleVR/quest-pro-display-overclock](https://github.com/CreoleVR/quest-pro-display-overclock).
 
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`). This license applies to the original UnLinked source code and does not grant rights to third-party or proprietary vendor files.
+
 ## Disclaimer
 
 This software is provided as-is, without warranty of any kind. Running headset displays above stock refresh rates, flashing custom boot images, modifying client bundles (`app.asar`), or changing ADB and system settings is done at your own risk. All responsibility for any hardware damage, instability, software issues, or data loss falls solely on the user.
