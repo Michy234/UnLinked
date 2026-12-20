@@ -258,6 +258,13 @@ pub fn install_headset_timing_module(adb_path: Option<&str>) -> (bool, Vec<Strin
     }
 }
 
+pub fn quest1_extra_rates(panel_max_fps: Option<u32>) -> Vec<u32> {
+    match panel_max_fps {
+        Some(fps) if fps > 72 && fps < 104 => vec![72, 90],
+        _ => vec![72, 90, 104],
+    }
+}
+
 pub fn install_patch(
     asar_path: &Path,
     adb_path: Option<&str>,
@@ -372,7 +379,7 @@ pub fn install_patch(
                         }
                     }
                 }
-                ("quest1", vec![72, 90, 104])
+                ("quest1", quest1_extra_rates(adb_info.panel_max_fps))
             }
             "seacliff" => {
                 let panel_max = adb_info.panel_max_fps.unwrap_or(90);
@@ -422,7 +429,7 @@ pub fn install_patch(
     let current_reg = read_hkcu_remote_headset();
     let active_hz = current_reg
         .refresh_rate
-        .filter(|&hz| (60..=180).contains(&hz));
+        .filter(|&hz| (60..=180).contains(&hz) && (!adb_info.connected || extra_rates.contains(&hz)));
     let resolved_adb_path = adb_info.adb_path.as_deref();
 
     if let Err(e) = write_ui_hook_files(&extra_rates, active_hz, Some(family), resolved_adb_path) {
@@ -703,5 +710,14 @@ mod tests {
         assert!(joined.contains("RefreshRate"));
         assert!(joined.contains("-6100 No timing info"));
         assert!(joined.contains("--export-log"));
+    }
+
+    #[test]
+    fn quest1_extra_rates_caps_to_90hz_when_panel_max_is_90() {
+        assert_eq!(quest1_extra_rates(Some(90)), vec![72, 90]);
+        assert_eq!(quest1_extra_rates(Some(102)), vec![72, 90]);
+        assert_eq!(quest1_extra_rates(Some(104)), vec![72, 90, 104]);
+        assert_eq!(quest1_extra_rates(Some(120)), vec![72, 90, 104]);
+        assert_eq!(quest1_extra_rates(None), vec![72, 90, 104]);
     }
 }

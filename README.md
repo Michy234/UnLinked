@@ -17,7 +17,7 @@ GitHub Actions automatically tests and rebuilds the standalone `UnLinked.exe` on
 
 | Headset | Requirements | Notes |
 | :--- | :--- | :--- |
-| Meta Quest 1 (`monterey`) | Root/Magisk + 90 Hz / 104 Hz retimed boot image | UnLinked checks the panel timing over ADB and warns you if stock 72 Hz boot is installed. You can get the 90/104 Hz patch on Discord in `#community-methods`: https://discord.gg/6JSH88u2Rd |
+| Meta Quest 1 (`monterey`) | Root/Magisk + 90 Hz / 104 Hz retimed boot image + companion module (`vd90hz` or `q1_104hz`) | Both the retimed boot image and its companion Magisk module (which patches `libxrspdhelper.so`, composer HAL, and `VrDriver`) are required. UnLinked caps the selector to 72/90 Hz when `max_fps=90` and 72/90/104 Hz above that, and adds the `q1_link_104hz` timing module. Get the 90/104 Hz patches on Discord in `#community-methods`: https://discord.gg/6JSH88u2Rd |
 | Meta Quest Pro (`seacliff`) | Root/Magisk + [CreoleVR/quest-pro-display-overclock](https://github.com/CreoleVR/quest-pro-display-overclock) | Supports `qp_refresh120` (100/110/120 Hz) and `qp_refresh165` (100/110/120/144/165/180 Hz). UnLinked generates and installs the `qpro_link_oc` timing module automatically |
 
 Quest 2, Quest 3, and Quest 3S are not supported because official Meta Horizon Link rejects custom timing tables on locked stock firmware.

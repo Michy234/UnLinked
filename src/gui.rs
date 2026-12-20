@@ -726,10 +726,21 @@ impl UnLinkedApp {
                                 .color(TEXT_MUTED),
                             );
                         } else if adb.timing_module_installed == Some(true) {
+                            let is_90_only = adb.panel_max_fps.is_some_and(|f| f > 72 && f < 104);
+                            let ready_title = if is_90_only {
+                                "Meta Quest 1 - Retimed boot (90 Hz ready)"
+                            } else {
+                                "Meta Quest 1 - Retimed boot (90 / 104 Hz ready)"
+                            };
+                            let ready_body = if is_90_only {
+                                "Timing module active (90 Hz ready)."
+                            } else {
+                                "Timing module active (90 / 104 Hz ready)."
+                            };
                             if headset_header_row(
                                 ui,
                                 OK_GREEN,
-                                "Meta Quest 1 - Retimed boot (90 / 104 Hz ready)",
+                                ready_title,
                                 TEXT_PRIMARY,
                                 refresh_label,
                                 can_refresh,
@@ -738,7 +749,7 @@ impl UnLinkedApp {
                             }
                             ui.add_space(4.0);
                             ui.label(
-                                RichText::new("Timing module active (90 / 104 Hz ready).")
+                                RichText::new(ready_body)
                                     .size(11.5)
                                     .color(TEXT_MUTED),
                             );
