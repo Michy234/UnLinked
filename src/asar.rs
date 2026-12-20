@@ -384,11 +384,15 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       var regHz = readRegHz(cfg);
       var initialHz = (typeof cfg.customHz === "number" ? cfg.customHz : (typeof regHz === "number" && regHz > 120 ? regHz : 207));
 
+      var optCs = window.getComputedStyle(optionsDiv);
+      var ml = (optCs && optCs.marginLeft && optCs.marginLeft !== "0px") ? optCs.marginLeft : "16px";
+      var mr = (optCs && optCs.marginRight && optCs.marginRight !== "0px") ? optCs.marginRight : "16px";
+
       var box = document.createElement("div");
       box.id = "q3-custom-hz-box";
       box.style.cssText =
         "display:flex;align-items:center;justify-content:space-between;" +
-        "margin:14px 0 6px 0;padding:0;background:transparent;border:none;" +
+        "margin:0 " + mr + " 16px " + ml + ";padding:0;background:transparent;border:none;" +
         "font-family:" + (refCs ? refCs.fontFamily : "inherit") + ";";
 
       var label = document.createElement("span");
@@ -1346,6 +1350,7 @@ mod tests {
         assert!(HOOK_JS_SOURCE.contains("device:seacliff"));
         assert!(HOOK_JS_SOURCE.contains("device:eureka"));
         assert!(HOOK_JS_SOURCE.contains("q3-custom-hz-box"));
+        assert!(HOOK_JS_SOURCE.contains("optCs.marginLeft"));
         assert!(HOOK_JS_SOURCE.contains("Custom Hz"));
         assert_eq!(
             HOOK_JS_SOURCE.matches('{').count(),
