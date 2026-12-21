@@ -856,12 +856,54 @@ pub fn apply_headset_refresh_props(adb_override: Option<&str>, hz: u32) -> Resul
                 "Quest 3 [{serial}] props set: refreshRate={hz}, allRefreshRates=1, forceDisplayScaling={scaling} ({res_label})."
             ))
         }
-        "monterey" | "seacliff" => {
-            let label = if dev_code == "monterey" {
-                "Quest 1"
+        "monterey" => {
+            let cmd = format!(
+                "setprop debug.oculus.allRefreshRates 1 && setprop debug.oculus.refreshRate {hz}; \
+                 setprop debug.sf.refresh_rate {hz} 2>/dev/null || true; \
+                 settings put global peak_refresh_rate {hz} 2>/dev/null || true; \
+                 settings put global min_refresh_rate {hz} 2>/dev/null || true; \
+                 settings put system peak_refresh_rate {hz} 2>/dev/null || true; \
+                 settings put system min_refresh_rate {hz} 2>/dev/null || true; \
+                 APPLY='FB=/sys/class/graphics/fb0; \
+                 if [ -w \"$FB/blank\" ] && [ -w \"$FB/dynamic_fps\" ]; then \
+                   MAX=$(awk -F= \"/^max_fps=/{{print \\$2}}\" \"$FB/msm_fb_panel_info\" 2>/dev/null | tr -d \" \\r\\n\"); \
+                   if [ -z \"$MAX\" ] || [ {hz} -le \"$MAX\" ]; then \
+                     PREV=$(cat /dev/.q1_link_panel_calibrated 2>/dev/null | tr -d \" \\r\\n\"); \
+                     CUR=$(cat \"$FB/dynamic_fps\" 2>/dev/null | tr -d \" \\r\\n\"); \
+                     NEED=0; \
+                     if [ \"$PREV\" != \"{hz}\" ]; then NEED=1; fi; \
+                     if [ -n \"$CUR\" ] && [ \"$CUR\" != \"{hz}\" ]; then NEED=1; fi; \
+                     if [ \"$NEED\" -eq 1 ]; then \
+                       WA=0; grep -q alive \"$FB/msm_fb_panel_status\" 2>/dev/null && WA=1; \
+                       if [ \"$WA\" -eq 0 ]; then echo 0 > \"$FB/blank\" 2>/dev/null || true; sleep 0.25; fi; \
+                       echo {hz} > \"$FB/dynamic_fps\" 2>/dev/null || true; \
+                       echo 4 > \"$FB/blank\" 2>/dev/null || true; sleep 0.45; \
+                       echo {hz} > \"$FB/dynamic_fps\" 2>/dev/null || true; \
+                       echo 0 > \"$FB/blank\" 2>/dev/null || true; sleep 0.35; \
+                       echo {hz} > \"$FB/dynamic_fps\" 2>/dev/null || true; \
+                       if [ \"$WA\" -eq 0 ]; then sleep 0.2; echo 4 > \"$FB/blank\" 2>/dev/null || true; fi; \
+                       echo {hz} > /dev/.q1_link_panel_calibrated; \
+                       echo CALIBRATED:{hz}; \
+                     fi; \
+                   fi; \
+                 fi'; \
+                 if [ \"$(id -u)\" = \"0\" ]; then sh -c \"$APPLY\"; \
+                 elif command -v su >/dev/null 2>&1; then su -c \"$APPLY\" 2>/dev/null || true; fi"
+            );
+            let (rc, out) = run_adb(&adb, &["shell", &cmd], Some(serial), 12)?;
+            if rc != 0 {
+                return Err(format!("Failed to apply Quest 1 ADB props on {serial}: {out}"));
+            }
+            let cal_note = if out.contains("CALIBRATED:") {
+                " (dual-DSI panel re-synced via blank 4->0)"
             } else {
-                "Quest Pro"
+                ""
             };
+            Ok(format!(
+                "Quest 1 [{serial}] props set: refreshRate={hz}, allRefreshRates=1{cal_note}."
+            ))
+        }
+        "seacliff" => {
             let cmd = format!(
                 "setprop debug.oculus.allRefreshRates 1 && setprop debug.oculus.refreshRate {hz}; \
                  setprop debug.sf.refresh_rate {hz} 2>/dev/null || true; \
@@ -872,10 +914,10 @@ pub fn apply_headset_refresh_props(adb_override: Option<&str>, hz: u32) -> Resul
             );
             let (rc, out) = run_adb(&adb, &["shell", &cmd], Some(serial), 10)?;
             if rc != 0 {
-                return Err(format!("Failed to apply {label} ADB props on {serial}: {out}"));
+                return Err(format!("Failed to apply Quest Pro ADB props on {serial}: {out}"));
             }
             Ok(format!(
-                "{label} [{serial}] props set: refreshRate={hz}, allRefreshRates=1."
+                "Quest Pro [{serial}] props set: refreshRate={hz}, allRefreshRates=1."
             ))
         }
         other => Err(format!(
@@ -1285,5 +1327,14 @@ mod tests {
         let err = reboot_headset_adb(Some(r"Z:\nonexistent_adb\adb.exe"), Some("SER123"))
             .expect_err("missing adb.exe should fail");
         assert!(err.contains("adb.exe not found"), "{err}");
+    }
+
+    #[test]
+    fn embedded_q1_module_contains_service_sh() {
+        let zip_str = String::from_utf8_lossy(Q1_MODULE_ZIP);
+        assert!(zip_str.contains("service.sh"));
+        assert!(zip_str.contains("module.prop"));
+        assert!(zip_str.contains("customize.sh"));
+        assert!(zip_str.contains("system/etc/xrs-hmdconfig.capnp.bin"));
     }
 }

@@ -308,7 +308,34 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         "setprop debug.oculus.refreshRate " + hz + "; " +
         "if [ \"$DEV\" = \"eureka\" ]; then " +
         "setprop debug.oculus.forceDisplayScaling " + scaling + "; " +
-        "elif [ \"$DEV\" = \"monterey\" ] || [ \"$DEV\" = \"seacliff\" ]; then " +
+        "elif [ \"$DEV\" = \"monterey\" ]; then " +
+        "setprop debug.sf.refresh_rate " + hz + " 2>/dev/null || true; " +
+        "settings put global peak_refresh_rate " + hz + " 2>/dev/null || true; " +
+        "settings put global min_refresh_rate " + hz + " 2>/dev/null || true; " +
+        "settings put system peak_refresh_rate " + hz + " 2>/dev/null || true; " +
+        "settings put system min_refresh_rate " + hz + " 2>/dev/null || true; " +
+        "Q1CAL='FB=/sys/class/graphics/fb0; " +
+        "if [ -w \"$FB/blank\" ] && [ -w \"$FB/dynamic_fps\" ]; then " +
+        "MAX=$(awk -F= \"/^max_fps=/{print \\$2}\" \"$FB/msm_fb_panel_info\" 2>/dev/null | tr -d \" \\r\\n\"); " +
+        "if [ -z \"$MAX\" ] || [ " + hz + " -le \"$MAX\" ]; then " +
+        "PREV=$(cat /dev/.q1_link_panel_calibrated 2>/dev/null | tr -d \" \\r\\n\"); " +
+        "CUR=$(cat \"$FB/dynamic_fps\" 2>/dev/null | tr -d \" \\r\\n\"); " +
+        "NEED=0; " +
+        "if [ \"$PREV\" != \"" + hz + "\" ]; then NEED=1; fi; " +
+        "if [ -n \"$CUR\" ] && [ \"$CUR\" != \"" + hz + "\" ]; then NEED=1; fi; " +
+        "if [ \"$NEED\" -eq 1 ]; then " +
+        "WA=0; grep -q alive \"$FB/msm_fb_panel_status\" 2>/dev/null && WA=1; " +
+        "if [ \"$WA\" -eq 0 ]; then echo 0 > \"$FB/blank\" 2>/dev/null || true; sleep 0.25; fi; " +
+        "echo " + hz + " > \"$FB/dynamic_fps\" 2>/dev/null || true; " +
+        "echo 4 > \"$FB/blank\" 2>/dev/null || true; sleep 0.45; " +
+        "echo " + hz + " > \"$FB/dynamic_fps\" 2>/dev/null || true; " +
+        "echo 0 > \"$FB/blank\" 2>/dev/null || true; sleep 0.35; " +
+        "echo " + hz + " > \"$FB/dynamic_fps\" 2>/dev/null || true; " +
+        "if [ \"$WA\" -eq 0 ]; then sleep 0.2; echo 4 > \"$FB/blank\" 2>/dev/null || true; fi; " +
+        "echo " + hz + " > /dev/.q1_link_panel_calibrated; echo CAL; fi; fi; fi'; " +
+        "if [ \"$(id -u)\" = \"0\" ]; then sh -c \"$Q1CAL\"; " +
+        "elif command -v su >/dev/null 2>&1; then su -c \"$Q1CAL\" 2>/dev/null || true; fi; " +
+        "elif [ \"$DEV\" = \"seacliff\" ]; then " +
         "setprop debug.sf.refresh_rate " + hz + " 2>/dev/null || true; " +
         "settings put global peak_refresh_rate " + hz + " 2>/dev/null || true; " +
         "settings put global min_refresh_rate " + hz + " 2>/dev/null || true; " +
@@ -327,7 +354,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
           logHook("adb sync skipped for " + hz + "Hz (no Quest connected)");
           return;
         }
-        cp.execFile(adbExe, ["-s", serial, "shell", cmd], { windowsHide: true, timeout: 4500 }, function (err, stdout, stderr) {
+        cp.execFile(adbExe, ["-s", serial, "shell", cmd], { windowsHide: true, timeout: 7000 }, function (err, stdout, stderr) {
           if (err) {
             logHook("adb sync failed [" + serial + "] for " + hz + "Hz: " + (err.message || err) + (stderr ? " | " + String(stderr).trim() : ""));
           } else {
