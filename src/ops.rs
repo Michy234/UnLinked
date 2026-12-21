@@ -205,6 +205,9 @@ pub fn format_status_report(asar_path: &Path, adb_path: Option<&str>) -> String 
         ));
     }
 
+    lines.push(String::new());
+    lines.push(crate::pred::format_pred_status());
+
     lines.join("\n")
 }
 
@@ -502,6 +505,19 @@ pub fn install_patch_for_target(
                 logger::log_lines("INSTALL", &logs);
                 return (false, logs);
             }
+        }
+
+        match crate::pred::extract_pred_hook_dll() {
+            Ok(p) => {
+                logs.push(format!("Extracted LinkPred hook DLL to {}.", p.display()));
+                let cfg = crate::pred::load_pred_config();
+                let _ = crate::pred::save_and_sync_pred_config(&cfg, active_hz);
+            }
+            Err(e) => logs.push(format!("Warning extracting LinkPredHook.dll: {e}")),
+        }
+
+        if let Ok(true) = ensure_forced_five_slices() {
+            logs.push("Applied Quest 3 stream defaults (H.264 5-slice, 200 Mbps, 3664 Encode Width).".to_string());
         }
 
         let mut elev_ops = ElevatedOps::default();
@@ -1054,6 +1070,41 @@ pub fn inject_hook_action() -> (bool, Vec<String>) {
     }
 }
 
+pub fn restart_link_service_action() -> (bool, Vec<String>) {
+    logger::log_event("HOOK", "Starting safe OVRService restart + hook re-inject");
+    if let Err(e) = ensure_forced_five_slices() {
+        logger::log_event("STREAM", &format!("Warning enforcing 5-slice H.264 before restart: {e}"));
+    }
+    if is_admin() {
+        match hook::restart_ovr_service_and_inject() {
+            Ok(m) => {
+                logger::log_event("HOOK", &m);
+                (true, vec![m])
+            }
+            Err(e) => {
+                logger::log_event("HOOK", &e);
+                (false, vec![e])
+            }
+        }
+    } else {
+        let ops = ElevatedOps {
+            restart_and_inject: true,
+            ..Default::default()
+        };
+        match run_elevated_ops(&ops) {
+            Ok(msgs) => {
+                logger::log_lines("HOOK", &msgs);
+                (true, msgs)
+            }
+            Err(err_msg) => {
+                let lines: Vec<String> = err_msg.lines().map(|s| s.to_string()).collect();
+                logger::log_lines("HOOK", &lines);
+                (false, lines)
+            }
+        }
+    }
+}
+
 pub fn start_watcher_action() -> (bool, Vec<String>) {
     logger::log_event("WATCH", "Starting auto-inject watcher");
     match hook::spawn_elevated_watcher() {
@@ -1112,10 +1163,19 @@ pub fn set_hz_action(hz: u32, adb_path: Option<&str>) -> (bool, Vec<String>) {
     let mut logs = Vec::new();
     let mut reg = read_hkcu_remote_headset();
     reg.refresh_rate = Some(hz);
+    if hz > 120 {
+        reg.num_slices = Some(Q3_FORCED_NUM_SLICES);
+        reg.hevc = Some(0);
+    }
     if let Err(e) = write_hkcu_remote_headset(&reg) {
         return (false, vec![e]);
     }
     logs.push(format!("Set HKCU\\Software\\Oculus\\RemoteHeadset\\RefreshRate = {hz} Hz."));
+    if hz > 120 {
+        logs.push(format!(
+            "Enforced H.264 + {Q3_FORCED_NUM_SLICES}-slice encoding (NumSlices={Q3_FORCED_NUM_SLICES}, HEVC=0) for Quest 3 high-Hz decoding."
+        ));
+    }
 
     let mut cfg = read_ui_hook_config();
     cfg.active_hz = Some(hz);
@@ -1135,6 +1195,11 @@ pub fn set_hz_action(hz: u32, adb_path: Option<&str>) -> (bool, Vec<String>) {
     }
     if let Err(e) = save_ui_hook_config(&cfg) {
         logs.push(format!("Warning updating UI hook config: {e}"));
+    }
+
+    match crate::pred::sync_for_hz(Some(hz)) {
+        Ok(eff) => logs.push(format!("Synced controller prediction: {}.", eff.summary)),
+        Err(e) => logs.push(format!("Warning syncing controller prediction: {e}")),
     }
 
     if adb_info.connected && adb_info.supported {
@@ -1177,8 +1242,264 @@ pub fn reset_hz_action(adb_path: Option<&str>) -> (bool, Vec<String>) {
     if let Some(m) = clear_q3_refresh_props(adb_path) {
         logs.push(m);
     }
+    if let Ok(eff) = crate::pred::sync_for_hz(None) {
+        logs.push(format!("Synced controller prediction: {}.", eff.summary));
+    }
     logger::log_lines("RESETHZ", &logs);
     (true, logs)
+}
+
+pub const BITRATE_MIN_MBPS: u32 = 100;
+pub const BITRATE_MAX_MBPS: u32 = 300;
+pub const BITRATE_DEFAULT_MBPS: u32 = 200;
+pub const Q3_FORCED_NUM_SLICES: u32 = 5;
+pub const Q3_SAFE_HZ_CEILING: u32 = 165;
+pub const Q3_MAX_GHOST_FREE_HZ: u32 = 170;
+
+// Meta Horizon Link Quest 3 combined dual-eye rendering resolution range.
+pub const Q3_RENDER_WIDTH_MIN: u32 = 2784;
+pub const Q3_RENDER_WIDTH_MAX: u32 = 5408;
+pub const Q3_RENDER_WIDTH_NATIVE: u32 = 4128; // Physical Quest 3 panel width (2064 x 2)
+pub const Q3_ENCODE_WIDTH_MIN: u32 = 2400;
+pub const Q3_ENCODE_WIDTH_MAX: u32 = 4128;
+pub const Q3_ENCODE_WIDTH_DEFAULT: u32 = 3664;
+
+/// Forces `NumSlices = 5` and `HEVC = 0`, and initializes Quest 3 stream defaults
+/// (`BitrateMbps = 200`, `EncodeWidth = 3664`) when unset.
+/// Returns `Ok(true)` if the registry had to be updated (meaning Link service should be restarted).
+pub fn ensure_forced_five_slices() -> Result<bool, String> {
+    let mut reg = read_hkcu_remote_headset();
+    let mut changed = false;
+    if reg.num_slices != Some(Q3_FORCED_NUM_SLICES) {
+        reg.num_slices = Some(Q3_FORCED_NUM_SLICES);
+        changed = true;
+    }
+    if reg.hevc != Some(0) {
+        reg.hevc = Some(0);
+        changed = true;
+    }
+    if reg.bitrate_mbps.is_none() || reg.bitrate_mbps == Some(0) {
+        reg.bitrate_mbps = Some(BITRATE_DEFAULT_MBPS);
+        reg.dbr = Some(0);
+        reg.dbr_max = Some(BITRATE_MAX_MBPS);
+        changed = true;
+    }
+    if reg.encode_width.is_none() {
+        reg.encode_width = Some(Q3_ENCODE_WIDTH_DEFAULT);
+        changed = true;
+    }
+    if changed {
+        write_hkcu_remote_headset(&reg)?;
+        logger::log_event(
+            "STREAM",
+            &format!(
+                "Enforced Quest 3 stream defaults: NumSlices={Q3_FORCED_NUM_SLICES}, HEVC=0 (H.264), BitrateMbps={:?}, EncodeWidth={:?}.",
+                reg.bitrate_mbps, reg.encode_width
+            ),
+        );
+    }
+    Ok(changed)
+}
+
+/// Approximate combined height matching Meta Horizon Link's Quest 3 ~1.855:1 aspect ratio, rounded to multiple of 16.
+pub fn quest3_render_height_for_width(width: u32) -> u32 {
+    if width == Q3_RENDER_WIDTH_NATIVE {
+        return 2208;
+    }
+    if width == 3104 {
+        return 1664;
+    }
+    if width == 5408 {
+        return 2912;
+    }
+    if width == 4864 {
+        return 2624;
+    }
+    if width == 4096 {
+        return 2208;
+    }
+    if width == 3744 {
+        return 2016;
+    }
+    let h = ((width as f64) * (2208.0 / 4128.0)).round() as u32;
+    ((h + 8) / 16) * 16
+}
+
+/// Sets `HKCU\Software\Oculus\RemoteHeadset\AppWidth` (None clears it back to Automatic) and forces 5-slice H.264.
+pub fn set_render_resolution_action(app_width: Option<u32>) -> (bool, Vec<String>) {
+    let mut reg = read_hkcu_remote_headset();
+    reg.num_slices = Some(Q3_FORCED_NUM_SLICES);
+    reg.hevc = Some(0);
+    let msg = match app_width {
+        None | Some(0) => {
+            reg.app_width = None;
+            "Rendering Resolution set to Automatic (Meta default). Click 'Restart Link to Apply'.".to_string()
+        }
+        Some(w) => {
+            let snapped = (((w.clamp(Q3_RENDER_WIDTH_MIN, Q3_RENDER_WIDTH_MAX) + 16) / 32) * 32)
+                .clamp(Q3_RENDER_WIDTH_MIN, Q3_RENDER_WIDTH_MAX);
+            let h = quest3_render_height_for_width(snapped);
+            let mult = (snapped as f64) / (Q3_RENDER_WIDTH_NATIVE as f64);
+            reg.app_width = Some(snapped);
+            format!("Rendering Resolution set to {snapped}x{h} ({mult:.2}x native). Click 'Restart Link to Apply'.")
+        }
+    };
+    match write_hkcu_remote_headset(&reg) {
+        Ok(()) => {
+            logger::log_event("STREAM", &msg);
+            (true, vec![msg])
+        }
+        Err(e) => {
+            logger::log_event("STREAM", &e);
+            (false, vec![e])
+        }
+    }
+}
+
+/// Sets `HKCU\Software\Oculus\RemoteHeadset\EncodeWidth` (None/0 writes 0 for explicit Auto) and forces 5-slice H.264.
+pub fn set_encode_width_action(encode_width: Option<u32>) -> (bool, Vec<String>) {
+    let mut reg = read_hkcu_remote_headset();
+    reg.num_slices = Some(Q3_FORCED_NUM_SLICES);
+    reg.hevc = Some(0);
+    let msg = match encode_width {
+        None | Some(0) => {
+            reg.encode_width = Some(0);
+            "Encode Width set to Auto. Click 'Restart Link to Apply'.".to_string()
+        }
+        Some(w) => {
+            let snapped = (((w.clamp(Q3_ENCODE_WIDTH_MIN, Q3_ENCODE_WIDTH_MAX) + 16) / 32) * 32)
+                .clamp(Q3_ENCODE_WIDTH_MIN, Q3_ENCODE_WIDTH_MAX);
+            let h = quest3_render_height_for_width(snapped);
+            reg.encode_width = Some(snapped);
+            format!("Encode Width set to {snapped}x{h}. Click 'Restart Link to Apply'.")
+        }
+    };
+    match write_hkcu_remote_headset(&reg) {
+        Ok(()) => {
+            logger::log_event("STREAM", &msg);
+            (true, vec![msg])
+        }
+        Err(e) => {
+            logger::log_event("STREAM", &e);
+            (false, vec![e])
+        }
+    }
+}
+
+/// Sets Link static encode bitrate (clamped 100..=300 Mbps) and locks H.264 + 5-slice encoding (HEVC=0, DBR=0, NumSlices=5).
+pub fn set_bitrate_action(mbps: u32) -> (bool, Vec<String>) {
+    let clamped = mbps.clamp(BITRATE_MIN_MBPS, BITRATE_MAX_MBPS);
+    let mut reg = read_hkcu_remote_headset();
+    reg.bitrate_mbps = Some(clamped);
+    reg.dbr = Some(0);
+    reg.dbr_max = Some(BITRATE_MAX_MBPS);
+    reg.hevc = Some(0); // H.264 only for reliable high-Hz decoding on Quest 3
+    reg.num_slices = Some(Q3_FORCED_NUM_SLICES); // Force 5 slices for parallel encode/decode
+
+    match write_hkcu_remote_headset(&reg) {
+        Ok(()) => {
+            let msg = format!(
+                "Set H.264 Link bitrate to {clamped} Mbps (DBR off, H.264 + 5 slices locked)."
+            );
+            logger::log_event("STREAM", &msg);
+            (true, vec![msg])
+        }
+        Err(e) => {
+            logger::log_event("STREAM", &e);
+            (false, vec![e])
+        }
+    }
+}
+
+fn find_oculus_debug_tool_cli() -> Option<std::path::PathBuf> {
+    if let Some(base) = crate::win32::find_oculus_base() {
+        let p = base
+            .join("Support")
+            .join("oculus-diagnostics")
+            .join("OculusDebugToolCLI.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    for cand in [
+        r"C:\Program Files\Oculus\Support\oculus-diagnostics\OculusDebugToolCLI.exe",
+        r"C:\Program Files\Meta Horizon\Support\oculus-diagnostics\OculusDebugToolCLI.exe",
+    ] {
+        let p = std::path::PathBuf::from(cand);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Toggles Asynchronous Spacewarp (ASW) live via OculusDebugToolCLI.exe and persists preference.
+/// Also writes HKLM\SOFTWARE\Oculus\AswDisabled when running elevated.
+pub fn set_asw_action(enabled: bool) -> (bool, Vec<String>) {
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let mut logs = Vec::new();
+    let mut live_ok = false;
+
+    if let Some(cli) = find_oculus_debug_tool_cli() {
+        let cmd_line = if enabled {
+            "server:asw.Auto\nexit\n"
+        } else {
+            "server:asw.Off\nexit\n"
+        };
+        if let Ok(mut child) = Command::new(&cli)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(crate::win32::CREATE_NO_WINDOW)
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(cmd_line.as_bytes());
+            }
+            if let Ok(status) = child.wait() {
+                if status.success() {
+                    live_ok = true;
+                    logs.push(format!(
+                        "ASW switched {} live via OculusDebugToolCLI.",
+                        if enabled { "ON (Auto)" } else { "OFF" }
+                    ));
+                }
+            }
+        }
+    }
+
+    if is_admin() {
+        let val = if enabled { 0u32 } else { 1u32 };
+        match crate::win32::write_asw_disabled(val) {
+            Ok(()) => logs.push(format!("Saved AswDisabled={val} in registry.")),
+            Err(e) => logs.push(format!("Registry note: {e}")),
+        }
+    }
+
+    let mut pcfg = crate::pred::load_pred_config();
+    pcfg.asw_enabled = Some(enabled);
+    let _ = crate::pred::save_pred_config(&pcfg);
+
+    if !live_ok {
+        logs.push(format!(
+            "Saved ASW preference ({}). Start Link or run as Admin to persist across restarts.",
+            if enabled { "ON (Auto)" } else { "OFF" }
+        ));
+    }
+
+    logger::log_lines("ASW", &logs);
+    (true, logs)
+}
+
+pub fn query_asw_enabled() -> bool {
+    let pcfg = crate::pred::load_pred_config();
+    if let Some(v) = pcfg.asw_enabled {
+        return v;
+    }
+    read_asw_disabled().map(|d| d == 0).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -1233,6 +1554,8 @@ mod tests {
             active_hz_map: std::collections::BTreeMap::new(),
             headset_family: Some("quest3".to_string()),
             adb_path: None,
+            ui_mode: None,
+            unlinked_exe_path: None,
             hook_exists: true,
             hook_path: String::new(),
             config_path: String::new(),
@@ -1259,5 +1582,18 @@ mod tests {
         assert_eq!(quest1_extra_rates(Some(104)), vec![72, 90, 104]);
         assert_eq!(quest1_extra_rates(Some(120)), vec![72, 90, 104]);
         assert_eq!(quest1_extra_rates(None), vec![72, 90, 104]);
+    }
+
+    #[test]
+    fn quest3_stream_limits_and_resolution_aspect() {
+        assert_eq!(BITRATE_MIN_MBPS, 100);
+        assert_eq!(BITRATE_MAX_MBPS, 300);
+        assert_eq!(Q3_FORCED_NUM_SLICES, 5);
+        assert_eq!(Q3_SAFE_HZ_CEILING, 165);
+        assert_eq!(Q3_MAX_GHOST_FREE_HZ, 170);
+        assert_eq!(quest3_render_height_for_width(4128), 2208);
+        assert_eq!(quest3_render_height_for_width(3104), 1664);
+        assert_eq!(quest3_render_height_for_width(5408), 2912);
+        assert_eq!(quest3_render_height_for_width(3664) % 16, 0);
     }
 }

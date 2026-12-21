@@ -381,6 +381,21 @@ pub fn find_disco_send_gpu_stream_channel_did_create(text: &[u8]) -> Vec<usize> 
     out
 }
 
+/// Locate `ActiveSessionControl::configureInviteOkAfterScalabilityInit`'s
+/// `InviteOk.refreshRate` write (`mov ecx, [rax]; mov [rbx+2Ch], ecx; ...`)
+/// inside `RemoteHeadset.dll` (V2). Returns offsets of the 21-byte sequence.
+pub fn find_v2_configure_invite_ok_refresh_write(text: &[u8]) -> Vec<usize> {
+    const SIG: &[u8] = &[
+        0x8B, 0x08,                         // mov ecx, dword ptr [rax]
+        0x89, 0x4B, 0x2C,                   // mov dword ptr [rbx+2Ch], ecx
+        0x48, 0x8B, 0x85, 0xF8, 0x01, 0x00, 0x00, // mov rax, qword ptr [rbp+1F8h]
+        0x8B, 0x88, 0xBC, 0x01, 0x00, 0x00, // mov ecx, dword ptr [rax+1BCh]
+        0x89, 0x4B, 0x30,                   // mov dword ptr [rbx+30h], ecx
+    ];
+    let pat: Vec<Option<u8>> = SIG.iter().map(|&b| Some(b)).collect();
+    scan_pattern(text, &pat)
+}
+
 /// Scale packed (high_us << 16 | low_us) vsync microseconds from `orig_hz` to `target_hz`.
 pub fn scale_packed_vsync_us(orig_packed: u32, orig_hz: u32, target_hz: u32) -> u32 {
     if target_hz == 0 {
@@ -443,11 +458,21 @@ mod tests {
 
     #[test]
     fn offline_scan_matches_installed_oculus_dlls() {
-        let v2_path = Path::new(r"F:\Meta Horizon\Support\oculus-runtime\server-plugins\RemoteHeadset.dll");
-        let v3_path = Path::new(r"F:\Meta Horizon\Support\oculus-runtime\server-plugins\RemoteHeadsetDisco.dll");
-        if !v2_path.is_file() || !v3_path.is_file() {
+        let v2_path = [
+            Path::new(r"C:\Program Files\Oculus\Support\oculus-runtime\server-plugins\RemoteHeadset.dll"),
+            Path::new(r"F:\Meta Horizon\Support\oculus-runtime\server-plugins\RemoteHeadset.dll"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file());
+        let v3_path = [
+            Path::new(r"C:\Program Files\Oculus\Support\oculus-runtime\server-plugins\RemoteHeadsetDisco.dll"),
+            Path::new(r"F:\Meta Horizon\Support\oculus-runtime\server-plugins\RemoteHeadsetDisco.dll"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file());
+        let (Some(v2_path), Some(v3_path)) = (v2_path, v3_path) else {
             return;
-        }
+        };
 
         let v2_bytes = fs::read(v2_path).expect("read RemoteHeadset.dll");
         let v2_text_sec = find_text_section_in_bytes(&v2_bytes).expect("v2 .text");
@@ -465,6 +490,13 @@ mod tests {
         let mut hz_offs: Vec<usize> = capnp_sites.iter().map(|s| s.hz_field_off).collect();
         hz_offs.sort_unstable();
         assert_eq!(hz_offs, vec![0x170, 0x3F0]);
+
+        let assert_v2 = find_disco_session_did_start_hz_assert(v2_text);
+        assert_eq!(assert_v2.len(), 1, "expected 1 sessionDidStart Hz assert in V2, got {assert_v2:?}");
+        assert_eq!(&v2_text[assert_v2[0]..assert_v2[0] + 2], &[0x0F, 0x85]);
+
+        let invite_v2 = find_v2_configure_invite_ok_refresh_write(v2_text);
+        assert_eq!(invite_v2.len(), 1, "expected 1 configureInviteOk refreshRate write in V2, got {invite_v2:?}");
 
         let v3_bytes = fs::read(v3_path).expect("read RemoteHeadsetDisco.dll");
         let v3_text_sec = find_text_section_in_bytes(&v3_bytes).expect("v3 .text");

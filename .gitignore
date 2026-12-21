@@ -1,5 +1,7 @@
 /target/
 /hook/target/
+/linkpred/build/
+/dist/
 *.tmp
 *.bak
 Thumbs.db

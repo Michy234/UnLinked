@@ -170,9 +170,15 @@ pub fn analyze_log_text(log_path: &str, text: &str, latest_timing_errors: &[u32]
     if let Some(last) = windows.last() {
         let budget = last.budget_ms;
         if budget > 0.0 {
+            if last.fps > 170 {
+                findings.push(format!(
+                    "ABOVE QUEST 3 DECODER CEILING ({} Hz): Quest 3's XR2 Gen 2 hardware video decoder typically starts dropping/ghosting frames above ~165-170 Hz ({:.2} ms budget). Switching back to 165 Hz with 3104-3664 Encode Width and 150-250 Mbps is recommended.",
+                    last.fps, budget
+                ));
+            }
             if last.decode_p75_ms > budget || last.decode_p95_ms > budget {
                 findings.push(format!(
-                    "DECODER BOTTLENECK: headset decode ({:.2} ms p75 / {:.2} ms p95) exceeds {} Hz budget ({:.2} ms). Lower BitrateMbps or EncodeWidth.",
+                    "DECODER BOTTLENECK: Quest 3 decode ({:.2} ms p75 / {:.2} ms p95) exceeds {} Hz budget ({:.2} ms). Lower Bitrate (150-250 Mbps) or Encode Width (3104) and ensure 5-slice H.264 is active.",
                     last.decode_p75_ms, last.decode_p95_ms, last.fps, budget
                 ));
             }
