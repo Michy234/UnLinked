@@ -33,10 +33,16 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-use crate::config::HOOK_DLL_NAME;
+use crate::adb::detect_adb_headset;
+use crate::asar::{read_ui_hook_config, save_ui_hook_config};
+use crate::config::{TargetMode, HOOK_DLL_NAME};
 use crate::logger;
+use crate::ops::sync_registry_hz_for_connected_headset;
 use crate::pred;
-use crate::win32::{get_oculus_local_dir, read_hkcu_remote_headset, to_wide_null, CREATE_NO_WINDOW};
+use crate::win32::{
+    get_oculus_local_dir, read_hkcu_remote_headset, to_wide_null, write_hkcu_remote_headset,
+    CREATE_NO_WINDOW,
+};
 
 static WATCH_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -615,13 +621,83 @@ pub fn run_watch_loop() {
     let mut last_injected_pid = 0u32;
     let mut last_attempt_pid = 0u32;
     let mut last_attempt_at = Instant::now() - Duration::from_secs(10);
+    let mut zombie_since: Option<Instant> = None;
+    let mut last_zombie_recover = Instant::now() - Duration::from_secs(30);
+    let mut last_headset_fam: Option<String> = None;
     let mut loop_tick = 0u32;
 
     while !WATCH_STOP.load(std::sync::atomic::Ordering::Acquire) {
+        // Check connected USB headset every ~2 s (40 * 50 ms) and auto-sync RefreshRate on swap
+        if (loop_tick % 40) == 0 {
+            let adb_st = detect_adb_headset(None);
+            if adb_st.connected && adb_st.supported {
+                if let Some(mode) = adb_st.device_code.as_deref().and_then(TargetMode::from_device_code) {
+                    let fam = mode.as_family().to_string();
+                    let switched = last_headset_fam.as_deref() != Some(fam.as_str());
+                    if switched {
+                        // First cap any out-of-range RefreshRate immediately (e.g. Q3 165 Hz -> Q1 104 Hz)
+                        let capped = sync_registry_hz_for_connected_headset(&adb_st);
+                        // Also restore this headset's own saved Hz from activeHzMap when switching back (e.g. Q1 -> Q3)
+                        if capped.is_none() && last_headset_fam.is_some() {
+                            let mut cfg = read_ui_hook_config();
+                            if let Some(&saved_hz) = cfg.active_hz_map.get(&fam) {
+                                let mut reg = read_hkcu_remote_headset();
+                                if reg.refresh_rate != Some(saved_hz) {
+                                    reg.refresh_rate = Some(saved_hz);
+                                    if write_hkcu_remote_headset(&reg).is_ok() {
+                                        cfg.active_hz = Some(saved_hz);
+                                        cfg.headset_family = Some(fam.clone());
+                                        let _ = save_ui_hook_config(&cfg);
+                                        logger::log_event(
+                                            "WATCH",
+                                            &format!(
+                                                "Headset switched to {}: restored RefreshRate = {saved_hz} Hz.",
+                                                mode.display_name()
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        last_headset_fam = Some(fam);
+                    } else {
+                        let _ = sync_registry_hz_for_connected_headset(&adb_st);
+                    }
+                }
+            }
+        }
+
         // Check OVRServer_x64.exe every ~300 ms (6 * 50 ms)
         if (loop_tick % 6) == 0 {
             match find_ovr_server_process() {
+                Ok(Some((pid, threads))) if threads < 5 => {
+                    // Track 1-thread zombie OVRServer_x64.exe (e.g. after -6100 No timing info) and auto-recover
+                    let since = zombie_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_secs(4)
+                        && last_zombie_recover.elapsed() >= Duration::from_secs(15)
+                    {
+                        zombie_since = None;
+                        last_zombie_recover = Instant::now();
+                        last_injected_pid = 0;
+                        logger::log_event(
+                            "WATCH",
+                            &format!(
+                                "{TARGET_EXE} (PID {pid}) stuck with {threads} thread(s); auto-recovering OVRService."
+                            ),
+                        );
+                        match restart_ovr_service_and_inject_with_dll(&dll_path, "watcher zombie recovery") {
+                            Ok(m) => {
+                                logger::log_event("WATCH", &m);
+                                if let Ok(Some((new_pid, _))) = find_ovr_server_process() {
+                                    last_injected_pid = new_pid;
+                                }
+                            }
+                            Err(e) => logger::log_event("WATCH", &format!("Auto-recovery failed: {e}")),
+                        }
+                    }
+                }
                 Ok(Some((pid, threads))) => {
+                    zombie_since = None;
                     if pid != last_injected_pid && threads >= 5 {
                         let need_hook = match is_module_loaded(pid, HOOK_DLL_NAME) {
                             Ok(true) => {
@@ -656,6 +732,7 @@ pub fn run_watch_loop() {
                     }
                 }
                 Ok(None) => {
+                    zombie_since = None;
                     last_injected_pid = 0;
                 }
                 Err(_) => {}

@@ -46,8 +46,77 @@ impl FullStatus {
     }
 }
 
+pub fn max_hz_for_mode(mode: TargetMode) -> u32 {
+    match mode {
+        TargetMode::Quest1 => 104,
+        TargetMode::QuestPro => 180,
+        TargetMode::Quest3 => Q3_MAX_HZ,
+    }
+}
+
+/// Ensures `HKCU\Software\Oculus\RemoteHeadset\RefreshRate` never exceeds the currently connected
+/// headset's supported maximum (e.g., Quest 1 plugged in while Quest 3 left `RefreshRate=165`,
+/// which otherwise aborts Quest 1's V1 session with `-6100 No timing info`).
+/// Preserves each headset's own saved Hz inside `activeHzMap` for when you plug it back in.
+pub fn sync_registry_hz_for_connected_headset(adb: &AdbStatus) -> Option<String> {
+    if !adb.connected || !adb.supported {
+        return None;
+    }
+    let dev_code = adb.device_code.as_deref()?;
+    let mode = TargetMode::from_device_code(dev_code)?;
+    let fam = mode.as_family();
+    let max_hz = max_hz_for_mode(mode);
+
+    let mut reg = read_hkcu_remote_headset();
+    let cur_hz = reg.refresh_rate?;
+    if cur_hz <= max_hz {
+        return None;
+    }
+
+    let mut cfg = read_ui_hook_config();
+    let saved_for_fam = cfg
+        .active_hz_map
+        .get(fam)
+        .copied()
+        .filter(|&h| (60..=max_hz).contains(&h));
+
+    let msg = match saved_for_fam {
+        Some(target_hz) => {
+            reg.refresh_rate = Some(target_hz);
+            if let Err(e) = write_hkcu_remote_headset(&reg) {
+                logger::log_event("SYNC", &format!("Failed to sync RefreshRate for {fam}: {e}"));
+                return None;
+            }
+            cfg.active_hz = Some(target_hz);
+            cfg.headset_family = Some(fam.to_string());
+            let _ = save_ui_hook_config(&cfg);
+            format!(
+                "Switched RefreshRate {cur_hz} -> {target_hz} Hz for {} (avoiding -6100).",
+                mode.display_name()
+            )
+        }
+        None => {
+            if let Err(e) = delete_hkcu_refresh_rate() {
+                logger::log_event("SYNC", &format!("Failed to clear RefreshRate for {fam}: {e}"));
+                return None;
+            }
+            cfg.active_hz = None;
+            cfg.headset_family = Some(fam.to_string());
+            let _ = save_ui_hook_config(&cfg);
+            format!(
+                "Cleared out-of-range RefreshRate ({cur_hz} Hz > {max_hz} Hz) for {}.",
+                mode.display_name()
+            )
+        }
+    };
+    logger::log_event("SYNC", &msg);
+    Some(msg)
+}
+
 pub fn get_full_status(asar_path: &Path, adb_path: Option<&str>) -> FullStatus {
     let asar = check_asar_status(asar_path);
+    let adb = detect_adb_headset(adb_path);
+    let _ = sync_registry_hz_for_connected_headset(&adb);
     let ui_hook = read_ui_hook_config();
     let patch_installed =
         asar.version == "v2" && ui_hook.hook_exists && !ui_hook.enabled_headsets.is_empty();
@@ -57,7 +126,7 @@ pub fn get_full_status(asar_path: &Path, adb_path: Option<&str>) -> FullStatus {
         ovr_service: get_service_status("OVRService"),
         asar,
         ui_hook,
-        adb: detect_adb_headset(adb_path),
+        adb,
         hook: hook::query_hook_status(),
         patch_installed,
     }
