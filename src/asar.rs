@@ -457,6 +457,82 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
     } catch (e) {}
   }
 
+  function enableNativeSaveButton() {
+    try {
+      var saveBtn = getNativeSaveButton();
+      if (!saveBtn) return;
+      saveBtn.disabled = false;
+      saveBtn.removeAttribute("disabled");
+      saveBtn.setAttribute("aria-disabled", "false");
+      saveBtn.classList.remove("button--disabled");
+      saveBtn.style.pointerEvents = "auto";
+      saveBtn.style.opacity = "1";
+    } catch (e) {}
+  }
+
+  function getNativeSaveButton() {
+    var btns = document.querySelectorAll(".graphics-preferences__modal-buttons button");
+    if (!btns || !btns.length) return null;
+    for (var i = 0; i < btns.length; i++) {
+      if (btns[i].classList.contains("button--primary")) return btns[i];
+    }
+    for (var j = 0; j < btns.length; j++) {
+      if (!btns[j].classList.contains("button--secondary")) return btns[j];
+    }
+    return btns[btns.length - 1];
+  }
+
+  function attachNativeSaveListener() {
+    var saveBtn = getNativeSaveButton();
+    if (!saveBtn || saveBtn.__q3SaveBound) return;
+    saveBtn.__q3SaveBound = true;
+    saveBtn.addEventListener("click", async function (ev) {
+      try {
+        var customRadio = document.getElementById("q3-custom-hz-radio");
+        var customInput = document.getElementById("q3-custom-hz-input");
+        var cfg = readConfig();
+        var useCustom = !!(customRadio && customRadio.checked && customInput);
+        var needRestart = !!window.__q3PendingEncodeRestart;
+        if (useCustom) {
+          var hz = Math.round(Number(customInput.value));
+          if (!Number.isFinite(hz) || hz < MIN_HZ || hz > MAX_HZ) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            customInput.style.borderColor = "#ff6b6b";
+            return;
+          }
+          ev.preventDefault();
+          ev.stopPropagation();
+          window.__q3PendingEncodeRestart = false;
+          await window._s(hz, lastQ3Id, undefined, true);
+          updateQ3HzWarning(hz);
+          restartLinkDetached(cfg);
+          return;
+        }
+        if (needRestart) {
+          window.__q3PendingEncodeRestart = false;
+          restartLinkDetached(cfg);
+        }
+      } catch (e) {
+        logHook("native save hook error: " + (e && e.message ? e.message : e));
+      }
+    }, true);
+  }
+
+  function syncCustomRadioVisual() {
+    var customRadio = document.getElementById("q3-custom-hz-radio");
+    var dot = document.getElementById("q3-custom-hz-dot");
+    var inner = document.getElementById("q3-custom-hz-dot-inner");
+    if (!customRadio || !dot || !inner) return;
+    if (customRadio.checked) {
+      dot.style.background = "#3D76F7";
+      inner.style.opacity = "1";
+    } else {
+      dot.style.background = "rgba(255,255,255,0.22)";
+      inner.style.opacity = "0";
+    }
+  }
+
   function injectCustomHzWidget() {
     try {
       var existing = document.getElementById("q3-custom-hz-box");
@@ -471,6 +547,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       }
       var optionsDiv = document.querySelector(".graphics-preferences__modal-refresh-rate-options");
       if (!optionsDiv) return;
+      attachNativeSaveListener();
       if (existing) {
         var curAdv = document.getElementById("q3-adv-box");
         if (cfg.uiMode === "app") {
@@ -512,9 +589,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         st.textContent =
           "#q3-custom-hz-input::-webkit-outer-spin-button," +
           "#q3-custom-hz-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0;}" +
-          "#q3-custom-hz-input:focus{border-color:rgba(255,255,255,0.55)!important;}" +
-          "#q3-custom-hz-apply:hover{filter:brightness(1.12);}" +
-          "#q3-custom-hz-apply:active{filter:brightness(0.95);}";
+          "#q3-custom-hz-input:focus{border-color:#3D76F7!important;}";
         document.head.appendChild(st);
       }
 
@@ -527,37 +602,51 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       var refBtn = document.querySelector(".graphics-preferences__modal-buttons button");
       var refBtnCs = refBtn ? window.getComputedStyle(refBtn) : null;
 
+      // Measure native radio label styling to align inline Custom Hz radio identically
+      var nativeRadioLabel = optionsDiv.querySelector("label");
+      var nativeRadioCs = nativeRadioLabel ? window.getComputedStyle(nativeRadioLabel) : null;
+
       var cfgRead = readConfig();
       var regHz = readRegHz(cfgRead);
-      var initialHz = (typeof cfgRead.customHz === "number" ? cfgRead.customHz : (typeof regHz === "number" && regHz > 120 ? regHz : 207));
+      var isCustomInitial =
+        typeof cfgRead.customHz === "number" &&
+        DEFAULT_Q3_RATES.indexOf(cfgRead.customHz) === -1 &&
+        [72, 80, 90, 120].indexOf(cfgRead.customHz) === -1;
+      var initialHz = (typeof cfgRead.customHz === "number" ? cfgRead.customHz : (typeof regHz === "number" && regHz > 120 ? regHz : ""));
 
       var optCs = window.getComputedStyle(optionsDiv);
       var ml = (optCs && optCs.marginLeft && optCs.marginLeft !== "0px") ? optCs.marginLeft : "16px";
       var mr = (optCs && optCs.marginRight && optCs.marginRight !== "0px") ? optCs.marginRight : "16px";
 
-      var box = document.createElement("div");
+      // Inline native radio row: (o) [ 180 ] Hz  — matches Marco's sketch & Meta's radio list
+      var box = document.createElement("label");
       box.id = "q3-custom-hz-box";
+      box.setAttribute("aria-label", "Custom Hz");
       box.style.cssText =
-        "display:flex;align-items:center;justify-content:space-between;" +
-        "margin:0 " + mr + " 16px " + ml + ";padding:0;background:transparent;border:none;" +
-        "font-family:" + (refCs ? refCs.fontFamily : "inherit") + ";";
+        "display:flex;align-items:center;gap:10px;cursor:pointer;" +
+        "margin:0;padding:0;background:transparent;border:none;" +
+        "font-family:" + (nativeRadioCs ? nativeRadioCs.fontFamily : (refCs ? refCs.fontFamily : "inherit")) + ";" +
+        "font-size:" + (nativeRadioCs ? nativeRadioCs.fontSize : "14px") + ";" +
+        "font-weight:" + (nativeRadioCs ? nativeRadioCs.fontWeight : "600") + ";" +
+        "color:" + (nativeRadioCs ? nativeRadioCs.color : "#ffffff") + ";";
 
-      var label = document.createElement("span");
-      label.textContent = "Custom Hz";
-      label.style.cssText =
-        "font-size:" + (refCs ? refCs.fontSize : "14px") + ";" +
-        "font-weight:" + (refCs ? refCs.fontWeight : "400") + ";" +
-        "color:" + (refCs ? refCs.color : "rgba(255,255,255,0.85)") + ";";
+      var customRadio = document.createElement("input");
+      customRadio.id = "q3-custom-hz-radio";
+      customRadio.type = "radio";
+      customRadio.value = "custom";
+      customRadio.checked = isCustomInitial && regHz === cfgRead.customHz;
+      customRadio.style.cssText = "position:absolute;opacity:0;width:0;height:0;pointer-events:none;";
 
-      var controls = document.createElement("div");
-      controls.style.cssText = "display:flex;align-items:center;gap:8px;";
-
-      var badge = document.createElement("span");
-      badge.id = "q3-custom-hz-badge";
-      badge.style.cssText =
-        "display:none;font-size:12px;opacity:0.7;" +
-        "color:" + (refCs ? refCs.color : "rgba(255,255,255,0.7)") + ";";
-      badge.textContent = "Scaled";
+      var dot = document.createElement("span");
+      dot.id = "q3-custom-hz-dot";
+      dot.style.cssText =
+        "position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" +
+        "width:16px;height:16px;border-radius:50%;background:rgba(255,255,255,0.22);transition:background-color 150ms;";
+      var dotInner = document.createElement("span");
+      dotInner.id = "q3-custom-hz-dot-inner";
+      dotInner.style.cssText =
+        "width:6px;height:6px;border-radius:50%;background:#ffffff;opacity:0;transition:opacity 150ms;";
+      dot.appendChild(dotInner);
 
       var input = document.createElement("input");
       input.id = "q3-custom-hz-input";
@@ -565,98 +654,89 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       input.min = String(MIN_HZ);
       input.max = String(MAX_HZ);
       input.step = "1";
-      input.value = String(initialHz);
-      input.title = MIN_HZ + "–" + MAX_HZ + " Hz";
+      input.placeholder = "Hz";
+      input.value = initialHz === "" ? "" : String(initialHz);
+      input.title = "Custom Hz (" + MIN_HZ + "–" + MAX_HZ + ")";
       input.style.cssText =
-        "width:58px;height:28px;padding:0 8px;box-sizing:border-box;" +
-        "border-radius:" + (refBtnCs ? refBtnCs.borderRadius : "4px") + ";" +
-        "border:1px solid rgba(255,255,255,0.22);" +
-        "background:rgba(0,0,0,0.2);color:" + (refCs ? refCs.color : "#fff") + ";" +
-        "font-family:inherit;font-size:13px;text-align:center;outline:none;";
+        "width:58px;height:28px;padding:0 6px;box-sizing:border-box;" +
+        "border-radius:5.33px;border:1px solid rgba(255,255,255,0.22);" +
+        "background:rgba(0,0,0,0.24);color:#ffffff;" +
+        "font-family:inherit;font-size:13px;font-weight:600;text-align:center;outline:none;";
 
-      var btn = document.createElement("button");
-      btn.id = "q3-custom-hz-apply";
-      btn.type = "button";
-      btn.textContent = "Apply";
-      btn.style.cssText =
-        "height:28px;padding:0 14px;box-sizing:border-box;cursor:pointer;" +
-        "border-radius:5.33px;border:0;" +
-        "background:rgba(255,255,255,0.2);color:#ffffff;" +
-        "font-family:" + (refCs ? refCs.fontFamily : "'Segoe UI',sans-serif") + ";" +
-        "font-size:13px;font-weight:600;line-height:28px;transition:background-color 150ms;";
+      var unitLbl = document.createElement("span");
+      unitLbl.textContent = "Hz";
+      unitLbl.style.cssText = "color:inherit;font-size:inherit;font-weight:inherit;";
 
-      input.addEventListener("input", updateCustomBoxStatus);
+      var badge = document.createElement("span");
+      badge.id = "q3-custom-hz-badge";
+      badge.style.cssText = "display:none;font-size:12px;font-weight:400;color:rgba(255,255,255,0.6);margin-left:2px;";
+      badge.textContent = "Scaled";
+
+      function selectCustomRadio() {
+        customRadio.checked = true;
+        var nativeRadios = optionsDiv.querySelectorAll('input[type="radio"]');
+        for (var j = 0; j < nativeRadios.length; j++) {
+          if (nativeRadios[j] !== customRadio) nativeRadios[j].checked = false;
+        }
+        syncCustomRadioVisual();
+        var hzVal = Math.round(Number(input.value));
+        if (Number.isFinite(hzVal) && hzVal >= MIN_HZ && hzVal <= MAX_HZ) {
+          updateQ3HzWarning(hzVal);
+          enableNativeSaveButton();
+        }
+      }
+
+      customRadio.addEventListener("change", function () {
+        if (customRadio.checked) selectCustomRadio();
+      });
+      dot.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        selectCustomRadio();
+        input.focus();
+      });
+      input.addEventListener("focus", function () {
+        selectCustomRadio();
+      });
+      input.addEventListener("input", function () {
+        updateCustomBoxStatus();
+        selectCustomRadio();
+      });
       input.addEventListener("keydown", function (ev) {
         if (ev.key === "Enter") {
           ev.preventDefault();
-          btn.click();
-        }
-      });
-
-      btn.addEventListener("click", async function (ev) {
-        try {
-          ev.preventDefault();
-          ev.stopPropagation();
-          var hz = Math.round(Number(input.value));
-          if (!Number.isFinite(hz) || hz < MIN_HZ || hz > MAX_HZ) {
-            input.style.borderColor = "#ff6b6b";
-            return;
-          }
-          btn.disabled = true;
-          btn.textContent = "...";
-          await window._s(hz, lastQ3Id, undefined, true);
-          updateQ3HzWarning(hz);
-          var restarted = runUnlinkedCli(readConfig(), ["--restart-link-service"], function (err) {
-            btn.disabled = false;
-            if (err) {
-              input.style.borderColor = "#ff6b6b";
-              btn.textContent = "Apply";
-            } else {
-              btn.textContent = "✓";
-              setTimeout(function () {
-                try { btn.textContent = "Apply"; } catch (e) {}
-              }, 1600);
-            }
-          });
-          if (!restarted) {
-            btn.disabled = false;
-            btn.textContent = "✓";
-            setTimeout(function () {
-              try { btn.textContent = "Apply"; } catch (e) {}
-            }, 1400);
-          }
-        } catch (err) {
-          btn.disabled = false;
-          btn.textContent = "Apply";
-          input.style.borderColor = "#ff6b6b";
+          var saveBtn = getNativeSaveButton();
+          if (saveBtn && !saveBtn.disabled) saveBtn.click();
         }
       });
 
       optionsDiv.addEventListener("change", function (ev) {
         try {
           var t = ev && ev.target;
-          if (t && t.type === "radio") {
+          if (t && t.type === "radio" && t !== customRadio) {
+            customRadio.checked = false;
+            syncCustomRadioVisual();
             var val = Math.round(Number(t.value));
             if (Number.isFinite(val) && val >= MIN_HZ && val <= MAX_HZ) {
-              input.value = String(val);
-              updateCustomBoxStatus();
+              updateQ3HzWarning(val);
             }
           }
         } catch (e) {}
       });
 
-      controls.appendChild(badge);
-      controls.appendChild(input);
-      controls.appendChild(btn);
-      box.appendChild(label);
-      box.appendChild(controls);
+      box.appendChild(customRadio);
+      box.appendChild(dot);
+      box.appendChild(input);
+      box.appendChild(unitLbl);
+      box.appendChild(badge);
 
-      if (optionsDiv.parentNode) {
-        optionsDiv.parentNode.insertBefore(box, optionsDiv.nextSibling);
-      }
+      // Append directly inside the native refresh-rate radio list!
+      optionsDiv.appendChild(box);
+      syncCustomRadioVisual();
       updateCustomBoxStatus();
-      injectQuest3WarningAndAdvanced(optionsDiv, box, refCs, refBtnCs, ml, mr);
-      logHook("injected native-styled Custom Hz row (initial=" + initialHz + ")");
+      injectQuest3WarningAndAdvanced(optionsDiv, optionsDiv, refCs, refBtnCs, ml, mr);
+      attachNativeSaveListener();
+      logHook("injected inline native radio Custom Hz row");
     } catch (e) {
       logHook("injectCustomHzWidget error: " + (e && e.message ? e.message : e));
     }
@@ -799,6 +879,11 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
             inp.value = "165";
             updateCustomBoxStatus();
           }
+          var cr = document.getElementById("q3-custom-hz-radio");
+          if (cr) {
+            cr.checked = false;
+            syncCustomRadioVisual();
+          }
           dropBtn.disabled = true;
           dropBtn.textContent = "...";
           await window._s(165, lastQ3Id, undefined, true);
@@ -903,16 +988,6 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         statusEl.style.color = col || mutedCol;
       }
 
-      var restartBtn = document.createElement("button");
-      restartBtn.type = "button";
-      function styleRestartBtn() {
-        restartBtn.style.cssText = pendingRestart
-          ? "height:30px;padding:0 16px;border-radius:" + btnRad + ";border:0;cursor:pointer;background:" + metaPrimary + ";color:#ffffff;font-family:" + fontFam + ";font-size:12.5px;font-weight:600;transition:background-color 150ms;"
-          : "height:30px;padding:0 16px;border-radius:" + btnRad + ";border:0;cursor:pointer;background:" + btnBg + ";color:" + txtCol + ";font-family:" + fontFam + ";font-size:12.5px;font-weight:600;transition:background-color 150ms;";
-        restartBtn.textContent = pendingRestart ? "Restart Link *" : "Restart Link";
-      }
-      styleRestartBtn();
-
       function makeChipRow(items, getActive, onPick) {
         var row = document.createElement("div");
         row.style.cssText =
@@ -978,11 +1053,11 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         function (val) {
           curEnc = val;
           updateEncHint();
-          pendingRestart = true;
-          styleRestartBtn();
+          window.__q3PendingEncodeRestart = true;
+          enableNativeSaveButton();
           var argVal = val === null ? "auto" : String(val);
           var okCli = runUnlinkedCli(readConfig(), ["--set-encode-width", argVal], function (err, out) {
-            setStatus(err ? ("Error: " + (out || err.message)) : "Saved. Restart Link to apply.", err ? "#ff8080" : txtCol);
+            setStatus(err ? ("Error: " + (out || err.message)) : "Saved. Click Save & Restart below.", err ? "#ff8080" : mutedCol);
           });
           if (!okCli) {
             try {
@@ -990,7 +1065,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
               cp.execFileSync(regExe, ["add", regKey, "/v", "EncodeWidth", "/t", "REG_DWORD", "/d", regEnc, "/f"], { windowsHide: true, timeout: 1500 });
               cp.execFileSync(regExe, ["add", regKey, "/v", "NumSlices", "/t", "REG_DWORD", "/d", "5", "/f"], { windowsHide: true, timeout: 1500 });
               cp.execFileSync(regExe, ["add", regKey, "/v", "HEVC", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
-              setStatus("Saved. Restart Link to apply.", txtCol);
+              setStatus("Saved. Click Save & Restart below.", mutedCol);
             } catch (e) {}
           }
         }
@@ -1172,7 +1247,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       syncCustomPredRow();
       panel.appendChild(customPredRow);
 
-      // Footer bar inside Advanced panel: Calibrate + Restart Link
+      // Footer bar inside Advanced panel: status + Calibrate Hz (use Link's own Save & Restart below)
       var foot = document.createElement("div");
       foot.style.cssText =
         "display:flex;align-items:center;justify-content:space-between;gap:10px;" +
@@ -1193,29 +1268,8 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         });
       });
 
-      restartBtn.addEventListener("click", function (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        restartBtn.disabled = true;
-        setStatus("Restarting Link...", mutedCol);
-        runUnlinkedCli(readConfig(), ["--restart-link-service"], function (err, out) {
-          restartBtn.disabled = false;
-          if (!err) {
-            pendingRestart = false;
-            styleRestartBtn();
-            setStatus("Link restarted.", txtCol);
-          } else {
-            setStatus("Restart failed: " + (out || err.message), "#ff8080");
-          }
-        });
-      });
-
-      var footBtns = document.createElement("div");
-      footBtns.style.cssText = "display:flex;align-items:center;gap:10px;";
-      footBtns.appendChild(calBtn);
-      footBtns.appendChild(restartBtn);
       foot.appendChild(statusEl);
-      foot.appendChild(footBtns);
+      foot.appendChild(calBtn);
       panel.appendChild(foot);
 
       toggleBtn.addEventListener("click", function (ev) {
