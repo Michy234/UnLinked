@@ -655,7 +655,13 @@ impl UnLinkedApp {
                         self.forced_slices_upgraded = false;
                         self.res_note = Some("Active!".to_string());
                     }
-                    self.toast = Some(ToastNotice { ok, title, detail });
+                    // Don't repeat a redundant success banner for High-Hz Mode / Auto-Enable
+                    // (the status card already flips to Active/Stopped live; details stay in Diagnostics).
+                    if ok && matches!(title.as_str(), "High-Hz Mode" | "Auto-Enable") {
+                        self.toast = None;
+                    } else {
+                        self.toast = Some(ToastNotice { ok, title, detail });
+                    }
                     self.status = Some(status);
                 }
                 BgEvent::DiagnoseReady(rep) => {
@@ -2798,6 +2804,8 @@ impl UnLinkedApp {
             .corner_radius(CornerRadius::same(8))
             .inner_margin(egui::Margin::symmetric(14, 8))
             .show(ui, |ui| {
+                let avail_w = ui.available_width();
+                ui.set_width(avail_w);
                 ui.horizontal(|ui| {
                     paint_dot(ui, if t.ok { DOT_OK } else { DOT_ERR });
                     ui.label(
@@ -2807,7 +2815,15 @@ impl UnLinkedApp {
                             .color(TEXT_HI),
                     );
                     ui.add_space(6.0);
-                    ui.label(RichText::new(&t.detail).size(11.0).color(TEXT_MID));
+                    let dismiss_reserve = 58.0;
+                    let detail_w = (ui.available_width() - dismiss_reserve).max(60.0);
+                    ui.add_sized(
+                        [detail_w, 16.0],
+                        egui::Label::new(
+                            RichText::new(&t.detail).size(11.0).color(TEXT_MID),
+                        )
+                        .truncate(),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if link_btn(ui, "Dismiss", true, TEXT_LO, TEXT_HI).clicked() {
                             dismiss = true;
