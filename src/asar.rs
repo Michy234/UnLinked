@@ -370,6 +370,12 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
           ["add", regKey, "/v", "RefreshRate", "/t", "REG_DWORD", "/d", String(hz), "/f"],
           { windowsHide: true, timeout: 1500 }
         );
+        if (fam === "quest3" && hz > 120) {
+          try {
+            cp.execFileSync(regExe, ["add", regKey, "/v", "NumSlices", "/t", "REG_DWORD", "/d", "5", "/f"], { windowsHide: true, timeout: 1500 });
+            cp.execFileSync(regExe, ["add", regKey, "/v", "HEVC", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
+          } catch (e) {}
+        }
         logHook("reg add RefreshRate=" + hz + " ok (fam=" + fam + ")");
         cfg.activeHz = hz;
         cfg.activeHzMap[fam] = hz;
@@ -417,11 +423,38 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       var cfg = readConfig();
       if (!isHeadsetEnabled(cfg, "quest3")) {
         if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+        var wRm = document.getElementById("q3-hz-warn");
+        if (wRm && wRm.parentNode) wRm.parentNode.removeChild(wRm);
+        var aRm = document.getElementById("q3-adv-box");
+        if (aRm && aRm.parentNode) aRm.parentNode.removeChild(aRm);
         return;
       }
       var optionsDiv = document.querySelector(".graphics-preferences__modal-refresh-rate-options");
       if (!optionsDiv) return;
-      if (existing) return;
+      if (existing) {
+        var curAdv = document.getElementById("q3-adv-box");
+        if (cfg.uiMode === "app") {
+          if (curAdv && curAdv.parentNode) curAdv.parentNode.removeChild(curAdv);
+        } else if (!curAdv) {
+          var rl =
+            document.querySelector(".graphics-preferences__modal-graphics-performance-slider-label") ||
+            document.querySelector(".graphics-preferences__modal-graphics-performance-label") ||
+            document.querySelector(".graphics-preferences__modal-refresh-rate-label");
+          var rb = document.querySelector(".graphics-preferences__modal-buttons button");
+          var oc = window.getComputedStyle(optionsDiv);
+          var mlE = (oc && oc.marginLeft && oc.marginLeft !== "0px") ? oc.marginLeft : "16px";
+          var mrE = (oc && oc.marginRight && oc.marginRight !== "0px") ? oc.marginRight : "16px";
+          injectQuest3WarningAndAdvanced(
+            optionsDiv,
+            existing,
+            rl ? window.getComputedStyle(rl) : null,
+            rb ? window.getComputedStyle(rb) : null,
+            mlE,
+            mrE
+          );
+        }
+        return;
+      }
 
       var has120Plus = false;
       var radios = optionsDiv.querySelectorAll('input[type="radio"]');
@@ -533,6 +566,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
           }
           btn.disabled = true;
           await window._s(hz, lastQ3Id);
+          updateQ3HzWarning(hz);
           btn.textContent = "✓";
           setTimeout(function () {
             try { btn.textContent = "Apply"; } catch (e) {}
@@ -567,9 +601,566 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         optionsDiv.parentNode.insertBefore(box, optionsDiv.nextSibling);
       }
       updateCustomBoxStatus();
+      injectQuest3WarningAndAdvanced(optionsDiv, box, refCs, refBtnCs, ml, mr);
       logHook("injected native-styled Custom Hz row (initial=" + initialHz + ")");
     } catch (e) {
       logHook("injectCustomHzWidget error: " + (e && e.message ? e.message : e));
+    }
+  }
+
+  function readRegDword(keyPath, valName) {
+    try {
+      var out = cp.execFileSync(regExe, ["query", keyPath, "/v", valName], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 1500,
+      });
+      var re = new RegExp(valName + "\\s+REG_DWORD\\s+0x([0-9a-fA-F]+)", "i");
+      var m = out.match(re);
+      if (m) return parseInt(m[1], 16);
+    } catch (e) {}
+    return null;
+  }
+
+  function readPredState() {
+    try {
+      var p = path.join(process.env.LOCALAPPDATA || "", "LinkPred", "pred_state.json");
+      var obj = JSON.parse(fs.readFileSync(p, "utf8"));
+      if (obj && typeof obj === "object") return obj;
+    } catch (e) {}
+    return { preset: "off", custom_offset_ms: 0.0 };
+  }
+
+  function resolveUnlinkedExe(cfg) {
+    if (cfg && typeof cfg.unlinkedExePath === "string" && cfg.unlinkedExePath.trim()) {
+      try {
+        if (fs.existsSync(cfg.unlinkedExePath.trim())) return cfg.unlinkedExePath.trim();
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function runUnlinkedCli(cfg, args, cb) {
+    var exe = resolveUnlinkedExe(cfg);
+    if (!exe) {
+      if (cb) cb(new Error("UnLinked.exe path not registered yet - open UnLinked once."), "");
+      return false;
+    }
+    try {
+      cp.execFile(exe, args, { windowsHide: true, timeout: 60000 }, function (err, stdout, stderr) {
+        var out = String(stdout || "").trim() || String(stderr || "").trim();
+        if (err) {
+          logHook("cli " + args.join(" ") + " failed: " + (err.message || err) + (out ? " | " + out : ""));
+          if (cb) cb(err, out);
+        } else {
+          logHook("cli " + args.join(" ") + " ok: " + out);
+          if (cb) cb(null, out);
+        }
+      });
+      return true;
+    } catch (e) {
+      if (cb) cb(e, "");
+      return false;
+    }
+  }
+
+  function updateQ3HzWarning(hz) {
+    try {
+      var warn = document.getElementById("q3-hz-warn");
+      var warnText = document.getElementById("q3-hz-warn-text");
+      if (!warn || !warnText) return;
+      var n = Math.round(Number(hz));
+      if (!Number.isFinite(n) || n <= 165) {
+        warn.style.display = "none";
+        return;
+      }
+      var budget = (1000.0 / n).toFixed(2);
+      if (n > 170) {
+        warn.style.borderColor = "rgba(226,109,118,0.65)";
+        warnText.textContent =
+          "Warning (" + n + " Hz > 165 Hz - May Stutter or Ghost): Only " + budget +
+          " ms/frame. Quest 3's XR2 Gen 2 decoder might not be able to keep up above ~170 Hz, which may cause backups, stuttering, or ghosting. Switching back down to 165 Hz is generally smoother.";
+      } else {
+        warn.style.borderColor = "rgba(223,162,89,0.65)";
+        warnText.textContent =
+          "Caution (" + n + " Hz > 165 Hz - Near Quest 3 Decoder Limit): Only " + budget +
+          " ms/frame. Quest 3's XR2 Gen 2 decoder might struggle near ~170 Hz and may cause stuttering or ghosting. Pair with 3104 Encode Width & 150-200 Mbps, or drop to 165 Hz.";
+      }
+      warn.style.display = "flex";
+    } catch (e) {}
+  }
+
+  function injectQuest3WarningAndAdvanced(optionsDiv, customBox, refCs, refBtnCs, ml, mr) {
+    try {
+      if (!customBox || !customBox.parentNode) return;
+      var cfg = readConfig();
+      var fontFam = refCs ? refCs.fontFamily : "inherit";
+      var txtCol = refCs ? refCs.color : "rgba(255,255,255,0.88)";
+      var btnRad = refBtnCs ? refBtnCs.borderRadius : "4px";
+      var btnBg = refBtnCs ? refBtnCs.backgroundColor : "rgba(255,255,255,0.14)";
+      var btnBdr = refBtnCs && refBtnCs.borderWidth !== "0px" ? refBtnCs.border : "1px solid rgba(255,255,255,0.22)";
+
+      if (!document.getElementById("q3-hz-warn")) {
+        var warn = document.createElement("div");
+        warn.id = "q3-hz-warn";
+        warn.style.cssText =
+          "display:none;align-items:center;justify-content:space-between;gap:10px;" +
+          "margin:0 " + mr + " 12px " + ml + ";padding:8px 10px;border-radius:6px;" +
+          "background:rgba(36,27,18,0.92);border:1px solid rgba(223,162,89,0.65);" +
+          "font-family:" + fontFam + ";font-size:11.5px;line-height:1.35;color:#f0c48a;";
+
+        var warnText = document.createElement("span");
+        warnText.id = "q3-hz-warn-text";
+        warnText.style.cssText = "flex:1;";
+
+        var dropBtn = document.createElement("button");
+        dropBtn.type = "button";
+        dropBtn.textContent = "165 Hz";
+        dropBtn.style.cssText =
+          "flex-shrink:0;height:26px;padding:0 10px;border-radius:4px;border:none;cursor:pointer;" +
+          "background:#58b2f0;color:#08131c;font-family:" + fontFam + ";font-size:12px;font-weight:600;";
+        dropBtn.addEventListener("click", async function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          var inp = document.getElementById("q3-custom-hz-input");
+          if (inp) {
+            inp.value = "165";
+            updateCustomBoxStatus();
+          }
+          await window._s(165, lastQ3Id);
+          updateQ3HzWarning(165);
+        });
+
+        warn.appendChild(warnText);
+        warn.appendChild(dropBtn);
+        customBox.parentNode.insertBefore(warn, customBox.nextSibling);
+
+        optionsDiv.addEventListener("change", function (ev) {
+          var t = ev && ev.target;
+          if (t && t.type === "radio") updateQ3HzWarning(Number(t.value));
+        });
+        var cinp = document.getElementById("q3-custom-hz-input");
+        if (cinp) {
+          cinp.addEventListener("input", function () { updateQ3HzWarning(Number(cinp.value)); });
+        }
+        var initRegHz = readRegHz(cfg);
+        if (typeof initRegHz === "number") updateQ3HzWarning(initRegHz);
+      }
+
+      // Per-headset "Advanced" submenu directly inside Meta Horizon Link (when uiMode is not "app")
+      var existingAdv = document.getElementById("q3-adv-box");
+      if (cfg.uiMode === "app") {
+        if (existingAdv && existingAdv.parentNode) existingAdv.parentNode.removeChild(existingAdv);
+        return;
+      }
+      if (existingAdv) return;
+
+      var wrap = document.createElement("div");
+      wrap.id = "q3-adv-box";
+      wrap.style.cssText =
+        "margin:0 " + mr + " 14px " + ml + ";font-family:" + fontFam + ";color:" + txtCol + ";";
+
+      var hdr = document.createElement("div");
+      hdr.style.cssText =
+        "display:flex;align-items:center;justify-content:space-between;padding:4px 0;";
+
+      var hdrLeft = document.createElement("div");
+      hdrLeft.style.cssText = "display:flex;align-items:center;gap:8px;";
+
+      var advLbl = document.createElement("span");
+      advLbl.textContent = "Advanced";
+      advLbl.style.cssText =
+        "font-size:" + (refCs ? refCs.fontSize : "14px") + ";font-weight:500;color:" + txtCol + ";";
+
+      var slicePill = document.createElement("span");
+      slicePill.textContent = "H.264 | 5 Slices";
+      slicePill.style.cssText =
+        "font-size:10px;font-weight:600;padding:2px 7px;border-radius:99px;" +
+        "background:rgba(60,196,155,0.14);border:1px solid rgba(60,196,155,0.45);color:#3cc49b;";
+
+      hdrLeft.appendChild(advLbl);
+      hdrLeft.appendChild(slicePill);
+
+      var toggleBtn = document.createElement("button");
+      toggleBtn.id = "q3-adv-toggle";
+      toggleBtn.type = "button";
+      toggleBtn.textContent = "Show >";
+      toggleBtn.style.cssText =
+        "height:28px;padding:0 12px;cursor:pointer;border-radius:" + btnRad + ";" +
+        "border:" + btnBdr + ";background:" + btnBg + ";color:" + txtCol + ";" +
+        "font-family:" + fontFam + ";font-size:12.5px;font-weight:500;";
+
+      hdr.appendChild(hdrLeft);
+      hdr.appendChild(toggleBtn);
+      wrap.appendChild(hdr);
+
+      var panel = document.createElement("div");
+      panel.id = "q3-adv-panel";
+      panel.style.cssText =
+        "display:none;margin-top:8px;padding:12px;border-radius:8px;" +
+        "background:rgba(16,18,24,0.92);border:1px solid rgba(255,255,255,0.12);" +
+        "font-size:12px;line-height:1.35;";
+
+      var curEncRaw = readRegDword(regKey, "EncodeWidth");
+      var curEnc = curEncRaw === null ? 3664 : (curEncRaw === 0 ? null : curEncRaw);
+      var curBps = readRegDword(regKey, "BitrateMbps");
+      if (!curBps || curBps < 100) curBps = 200;
+      if (curBps > 300) curBps = 300;
+      var curAswDis = readRegDword("HKLM\\Software\\Oculus", "AswDisabled");
+      var curAswOn = curAswDis === 0;
+      var predSt = readPredState();
+      var curPred = String(predSt.preset || "off").toLowerCase();
+      var curPredOff = Number(predSt.custom_offset_ms || 0);
+      if (!Number.isFinite(curPredOff)) curPredOff = 0;
+      var pendingRestart = false;
+
+      var statusEl = document.createElement("div");
+      statusEl.style.cssText = "font-size:11px;color:#9aa2b2;min-height:15px;";
+      function setStatus(msg, col) {
+        statusEl.textContent = msg;
+        statusEl.style.color = col || "#9aa2b2";
+      }
+
+      var restartBtn = document.createElement("button");
+      restartBtn.type = "button";
+      restartBtn.textContent = "Restart Link Service";
+      function styleRestartBtn() {
+        restartBtn.style.cssText = pendingRestart
+          ? "height:27px;padding:0 11px;border-radius:5px;border:none;cursor:pointer;background:#dfa259;color:#0c0d10;font-family:" + fontFam + ";font-size:11.5px;font-weight:600;"
+          : "height:27px;padding:0 11px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);cursor:pointer;background:rgba(255,255,255,0.08);color:" + txtCol + ";font-family:" + fontFam + ";font-size:11.5px;font-weight:500;";
+        restartBtn.textContent = pendingRestart ? "Restart Link to Apply *" : "Restart Link Service";
+      }
+      styleRestartBtn();
+
+      function makeChipRow(items, getActive, onPick, activeBg, activeInk) {
+        var row = document.createElement("div");
+        row.style.cssText =
+          "display:flex;gap:4px;padding:3px;border-radius:6px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.09);";
+        var btns = [];
+        function refresh() {
+          var act = getActive();
+          for (var k = 0; k < btns.length; k++) {
+            var isSel = btns[k].val === act;
+            btns[k].el.style.background = isSel ? activeBg : "transparent";
+            btns[k].el.style.color = isSel ? activeInk : "rgba(255,255,255,0.78)";
+            btns[k].el.style.fontWeight = isSel ? "600" : "400";
+          }
+        }
+        items.forEach(function (it) {
+          var b = document.createElement("button");
+          b.type = "button";
+          b.textContent = it.label;
+          b.style.cssText =
+            "flex:1;height:25px;border:none;border-radius:4px;cursor:pointer;font-family:" + fontFam + ";font-size:11.5px;";
+          b.addEventListener("click", function (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            onPick(it.val);
+            refresh();
+          });
+          row.appendChild(b);
+          btns.push({ val: it.val, el: b });
+        });
+        refresh();
+        return { row: row, refresh: refresh };
+      }
+
+      // 1. Resolution tip (Meta's own Rendering Resolution slider is right above in Graphics Preferences)
+      var resTip = document.createElement("div");
+      resTip.style.cssText = "font-size:11px;color:#8e97a8;margin-bottom:10px;";
+      resTip.textContent =
+        "Resolution tip: ~1.0x (4128x2208) matches Quest 3's panel on your PC GPU. Set Encode Width & Bitrate below for Quest 3's XR2 Gen 2 video decoder.";
+      panel.appendChild(resTip);
+
+      // 2. Encode Width
+      var encHdr = document.createElement("div");
+      encHdr.style.cssText = "display:flex;justify-content:space-between;margin-bottom:4px;font-weight:600;font-size:12px;";
+      encHdr.innerHTML = '<span>Encode Width</span><span style="font-weight:400;font-size:11px;color:#8e97a8;">Controls Quest 3 decode load</span>';
+      panel.appendChild(encHdr);
+
+      var encHint = document.createElement("div");
+      encHint.style.cssText = "font-size:10.8px;margin:4px 0 10px 0;";
+      function updateEncHint() {
+        if (curEnc === null) {
+          encHint.style.color = "#dfa259";
+          encHint.textContent = "Caution: Auto often picks 4096x2240 (exceeds 6.06 ms at 165 Hz). Pick 3104 (165-170 Hz) or 3664 (144-165 Hz).";
+        } else if (curEnc <= 2800) {
+          encHint.style.color = "#9aa2b2";
+          encHint.textContent = "Fastest decode on Quest 3's XR2 Gen 2 chip (~3.5-4.2 ms) - best headroom for 165-170 Hz.";
+        } else if (curEnc <= 3200) {
+          encHint.style.color = "#3cc49b";
+          encHint.textContent = "Recommended for 165-170 Hz: ~43% fewer pixels than 4096 so Quest 3 stays comfortably under 6.06 ms.";
+        } else if (curEnc <= 3700) {
+          encHint.style.color = "#9aa2b2";
+          encHint.textContent = "Sweet spot for 144-165 Hz (~5.4 ms Quest 3 decode at 200 Mbps). Use 3104 if running >200 Mbps.";
+        } else {
+          encHint.style.color = "#dfa259";
+          encHint.textContent = "Heavy on Quest 3's decoder (~6.2 ms+ p50) - best kept for 90-120 Hz; causes backups at 165 Hz.";
+        }
+      }
+
+      var encChips = makeChipRow(
+        [
+          { label: "Auto", val: null },
+          { label: "2784", val: 2784 },
+          { label: "3104", val: 3104 },
+          { label: "3664", val: 3664 },
+          { label: "4096", val: 4096 },
+        ],
+        function () { return curEnc; },
+        function (val) {
+          curEnc = val;
+          updateEncHint();
+          pendingRestart = true;
+          styleRestartBtn();
+          var argVal = val === null ? "auto" : String(val);
+          var okCli = runUnlinkedCli(readConfig(), ["--set-encode-width", argVal], function (err, out) {
+            setStatus(err ? ("Error: " + (out || err.message)) : (out || "Encode Width saved - Restart Link to apply."), err ? "#e26d76" : "#3dd68c");
+          });
+          if (!okCli) {
+            try {
+              var regEnc = val === null ? "0" : String(val);
+              cp.execFileSync(regExe, ["add", regKey, "/v", "EncodeWidth", "/t", "REG_DWORD", "/d", regEnc, "/f"], { windowsHide: true, timeout: 1500 });
+              cp.execFileSync(regExe, ["add", regKey, "/v", "NumSlices", "/t", "REG_DWORD", "/d", "5", "/f"], { windowsHide: true, timeout: 1500 });
+              cp.execFileSync(regExe, ["add", regKey, "/v", "HEVC", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
+              setStatus("Encode Width saved (5-slice H.264 locked). Restart Link Service to apply.", "#3dd68c");
+            } catch (e) {}
+          }
+        },
+        "#3cc49b",
+        "#061712"
+      );
+      panel.appendChild(encChips.row);
+      updateEncHint();
+      panel.appendChild(encHint);
+
+      // 3. Bitrate (100-300 Mbps, H.264 + 5 slices locked)
+      var bpsHdr = document.createElement("div");
+      bpsHdr.style.cssText = "display:flex;justify-content:space-between;margin-bottom:4px;font-weight:600;font-size:12px;";
+      var bpsValEl = document.createElement("span");
+      bpsValEl.style.cssText = "color:#3cc49b;";
+      bpsValEl.textContent = curBps + " Mbps (max 300)";
+      var bpsTitle = document.createElement("span");
+      bpsTitle.textContent = "Bitrate & Quest 3 Decoder Limits";
+      bpsHdr.appendChild(bpsTitle);
+      bpsHdr.appendChild(bpsValEl);
+      panel.appendChild(bpsHdr);
+
+      var bpsHint = document.createElement("div");
+      bpsHint.style.cssText = "font-size:10.8px;color:#9aa2b2;margin:4px 0 6px 0;";
+      function updateBpsHint() {
+        bpsValEl.textContent = curBps + " Mbps (max 300)";
+        if (curBps === 150) bpsHint.textContent = "Easiest on Quest 3's XR2 Gen 2 decoder (fastest decode for 165-170 Hz, softer detail) - RTX 3060 / RX 6600+.";
+        else if (curBps === 200) bpsHint.textContent = "Recommended for 144-165 Hz: keeps Quest 3's decoder under 6.06 ms/frame with solid clarity - RTX 3060 Ti / 4060+.";
+        else if (curBps === 250) bpsHint.textContent = "Crisper motion at 144-165 Hz, harder on Quest 3's decoder - pair with 3104-3664 Encode Width. RTX 3070 / 4070+.";
+        else if (curBps === 300) bpsHint.textContent = "Quest 3 high-Hz decoder ceiling (400-500 Mbps removed: causes backups/ghosting). Best at 120-144 Hz or 165 Hz @ 3104.";
+        else bpsHint.textContent = "Custom H.264 5-slice bitrate (100-300 Mbps) - higher Mbps raises Quest 3 XR2 Gen 2 decode time above 144 Hz.";
+      }
+
+      var bpsSlider = document.createElement("input");
+      bpsSlider.type = "range";
+      bpsSlider.min = "100";
+      bpsSlider.max = "300";
+      bpsSlider.step = "10";
+      bpsSlider.value = String(curBps);
+      bpsSlider.style.cssText = "width:100%;accent-color:#3cc49b;margin:2px 0 10px 0;";
+
+      function applyBitrate(val) {
+        curBps = Math.max(100, Math.min(300, Math.round(Number(val))));
+        bpsSlider.value = String(curBps);
+        updateBpsHint();
+        var okCli = runUnlinkedCli(readConfig(), ["--set-bitrate", String(curBps)], function (err, out) {
+          setStatus(err ? ("Error: " + (out || err.message)) : (out || "Bitrate saved."), err ? "#e26d76" : "#3dd68c");
+        });
+        if (!okCli) {
+          try {
+            cp.execFileSync(regExe, ["add", regKey, "/v", "BitrateMbps", "/t", "REG_DWORD", "/d", String(curBps), "/f"], { windowsHide: true, timeout: 1500 });
+            cp.execFileSync(regExe, ["add", regKey, "/v", "DBR", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
+            cp.execFileSync(regExe, ["add", regKey, "/v", "HEVC", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
+            cp.execFileSync(regExe, ["add", regKey, "/v", "NumSlices", "/t", "REG_DWORD", "/d", "5", "/f"], { windowsHide: true, timeout: 1500 });
+            setStatus("H.264 5-slice bitrate set to " + curBps + " Mbps.", "#3dd68c");
+          } catch (e) {}
+        }
+      }
+
+      var bpsChips = makeChipRow(
+        [
+          { label: "Low 150", val: 150 },
+          { label: "Balanced 200", val: 200 },
+          { label: "Sharp 250", val: 250 },
+          { label: "Max 300", val: 300 },
+        ],
+        function () { return curBps; },
+        function (val) { applyBitrate(val); },
+        "#3cc49b",
+        "#061712"
+      );
+      bpsSlider.addEventListener("input", function () {
+        curBps = Number(bpsSlider.value);
+        updateBpsHint();
+        bpsChips.refresh();
+      });
+      bpsSlider.addEventListener("change", function () {
+        applyBitrate(bpsSlider.value);
+        bpsChips.refresh();
+      });
+      panel.appendChild(bpsChips.row);
+      updateBpsHint();
+      panel.appendChild(bpsHint);
+      panel.appendChild(bpsSlider);
+
+      // 4. Async Spacewarp (ASW)
+      var aswRow = document.createElement("div");
+      aswRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid rgba(255,255,255,0.09);border-bottom:1px solid rgba(255,255,255,0.09);margin-bottom:10px;";
+      var aswLeft = document.createElement("div");
+      aswLeft.innerHTML = '<div style="font-weight:600;font-size:12px;">Async Spacewarp (ASW)</div><div style="font-size:10.8px;color:#8e97a8;">Filler frames on FPS drops. Default Off to avoid warping.</div>';
+      var aswChips = makeChipRow(
+        [
+          { label: "Off", val: false },
+          { label: "On (Auto)", val: true },
+        ],
+        function () { return curAswOn; },
+        function (val) {
+          curAswOn = val;
+          setStatus("Updating ASW...", "#9aa2b2");
+          runUnlinkedCli(readConfig(), ["--set-asw", val ? "on" : "off"], function (err, out) {
+            setStatus(err ? ("Error: " + (out || err.message)) : (out || "ASW updated."), err ? "#e26d76" : "#3dd68c");
+          });
+        },
+        "#3cc49b",
+        "#061712"
+      );
+      aswChips.row.style.width = "146px";
+      aswRow.appendChild(aswLeft);
+      aswRow.appendChild(aswChips.row);
+      panel.appendChild(aswRow);
+
+      // 5. Controller Prediction (LinkPred)
+      var predHdr = document.createElement("div");
+      predHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;";
+      predHdr.innerHTML = '<span style="font-weight:600;font-size:12px;">Controller Prediction</span><span style="font-size:10.8px;color:#9a8cfa;">Live (~0.5 s)</span>';
+      panel.appendChild(predHdr);
+
+      var predDesc = document.createElement("div");
+      predDesc.style.cssText = "font-size:10.8px;color:#8e97a8;margin-bottom:6px;";
+      predDesc.textContent =
+        "Changes controller prediction independently of your refresh rate (like native SteamVR headsets and ALVR) while head tracking and display refresh stay native.";
+      panel.appendChild(predDesc);
+
+      var customPredRow = document.createElement("div");
+      customPredRow.style.cssText = "display:none;align-items:center;gap:8px;margin-top:6px;";
+      var predSlider = document.createElement("input");
+      predSlider.type = "range";
+      predSlider.min = "-25";
+      predSlider.max = "50";
+      predSlider.step = "0.5";
+      predSlider.value = String(curPredOff);
+      predSlider.style.cssText = "flex:1;accent-color:#9a8cfa;";
+      var predValLbl = document.createElement("span");
+      predValLbl.style.cssText = "font-size:11px;min-width:56px;text-align:right;color:#9a8cfa;";
+      predValLbl.textContent = (curPredOff >= 0 ? "+" : "") + curPredOff.toFixed(1) + " ms";
+      predSlider.addEventListener("input", function () {
+        curPredOff = Number(predSlider.value);
+        predValLbl.textContent = (curPredOff >= 0 ? "+" : "") + curPredOff.toFixed(1) + " ms";
+      });
+      predSlider.addEventListener("change", function () {
+        curPredOff = Number(predSlider.value);
+        runUnlinkedCli(readConfig(), ["--pred-preset", "custom", "--pred-offset", curPredOff.toFixed(2)], function (err, out) {
+          setStatus(err ? ("Error: " + (out || err.message)) : (out || "Prediction updated."), err ? "#e26d76" : "#9a8cfa");
+        });
+      });
+      customPredRow.appendChild(predSlider);
+      customPredRow.appendChild(predValLbl);
+
+      function syncCustomPredRow() {
+        customPredRow.style.display = curPred === "custom" ? "flex" : "none";
+      }
+
+      var predChips = makeChipRow(
+        [
+          { label: "native/default", val: "off" },
+          { label: "72 Hz", val: "72" },
+          { label: "90 Hz", val: "90" },
+          { label: "120 Hz", val: "120" },
+          { label: "144 Hz", val: "144" },
+          { label: "Custom", val: "custom" },
+        ],
+        function () { return curPred; },
+        function (val) {
+          curPred = val;
+          syncCustomPredRow();
+          var cliArgs = val === "custom"
+            ? ["--pred-preset", "custom", "--pred-offset", curPredOff.toFixed(2)]
+            : ["--pred-preset", val];
+          runUnlinkedCli(readConfig(), cliArgs, function (err, out) {
+            setStatus(err ? ("Error: " + (out || err.message)) : (out || "Prediction updated."), err ? "#e26d76" : "#9a8cfa");
+          });
+        },
+        "#9a8cfa",
+        "#100c1f"
+      );
+      panel.appendChild(predChips.row);
+      syncCustomPredRow();
+      panel.appendChild(customPredRow);
+
+      // Footer bar inside Advanced panel: Calibrate + Restart Link Service
+      var foot = document.createElement("div");
+      foot.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.09);";
+
+      var calBtn = document.createElement("button");
+      calBtn.type = "button";
+      calBtn.textContent = "Calibrate Hz";
+      calBtn.style.cssText =
+        "height:27px;padding:0 10px;border-radius:5px;border:1px solid rgba(255,255,255,0.18);cursor:pointer;" +
+        "background:rgba(255,255,255,0.06);color:" + txtCol + ";font-family:" + fontFam + ";font-size:11.5px;";
+      calBtn.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setStatus("Calibrating from Link Home telemetry...", "#9aa2b2");
+        runUnlinkedCli(readConfig(), ["--pred-calibrate"], function (err, out) {
+          setStatus(err ? (out || err.message) : (out || "Calibrated."), err ? "#dfa259" : "#3dd68c");
+        });
+      });
+
+      restartBtn.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        restartBtn.disabled = true;
+        setStatus("Restarting Link service & keeping High-Hz Mode active...", "#dfa259");
+        runUnlinkedCli(readConfig(), ["--restart-link-service"], function (err, out) {
+          restartBtn.disabled = false;
+          if (!err) {
+            pendingRestart = false;
+            styleRestartBtn();
+            setStatus(out || "Link service restarted with new settings.", "#3dd68c");
+          } else {
+            setStatus("Restart failed: " + (out || err.message), "#e26d76");
+          }
+        });
+      });
+
+      var footBtns = document.createElement("div");
+      footBtns.style.cssText = "display:flex;align-items:center;gap:6px;";
+      footBtns.appendChild(calBtn);
+      footBtns.appendChild(restartBtn);
+      foot.appendChild(statusEl);
+      foot.appendChild(footBtns);
+      panel.appendChild(foot);
+
+      toggleBtn.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        var open = panel.style.display !== "none";
+        panel.style.display = open ? "none" : "block";
+        toggleBtn.textContent = open ? "Show >" : "Hide v";
+      });
+
+      wrap.appendChild(panel);
+      var anchor = document.getElementById("q3-hz-warn") || customBox;
+      anchor.parentNode.insertBefore(wrap, anchor.nextSibling);
+      logHook("injected Quest 3 Advanced submenu inside Meta Horizon Link Graphics Preferences");
+    } catch (e) {
+      logHook("injectQuest3WarningAndAdvanced error: " + (e && e.message ? e.message : e));
     }
   }
 
@@ -686,6 +1277,10 @@ pub struct UiHookConfig {
     pub headset_family: Option<String>,
     #[serde(rename = "adbPath", default)]
     pub adb_path: Option<String>,
+    #[serde(rename = "uiMode", default)]
+    pub ui_mode: Option<String>,
+    #[serde(rename = "unlinkedExePath", default)]
+    pub unlinked_exe_path: Option<String>,
     #[serde(default)]
     pub hook_exists: bool,
     #[serde(default)]
@@ -736,6 +1331,8 @@ pub fn read_ui_hook_config() -> UiHookConfig {
         active_hz_map: BTreeMap::new(),
         headset_family: None,
         adb_path: None,
+        ui_mode: None,
+        unlinked_exe_path: None,
         hook_exists: hook_js.is_file(),
         hook_path: hook_js.to_string_lossy().to_string(),
         config_path: cfg_path.to_string_lossy().to_string(),
@@ -785,6 +1382,14 @@ pub fn read_ui_hook_config() -> UiHookConfig {
                 .map(|s| s.to_string());
             cfg.adb_path = val
                 .get("adbPath")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            cfg.ui_mode = val
+                .get("uiMode")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_ascii_lowercase());
+            cfg.unlinked_exe_path = val
+                .get("unlinkedExePath")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
         }
@@ -847,6 +1452,13 @@ pub fn save_ui_hook_config(cfg: &UiHookConfig) -> Result<(), String> {
     enabled.sort();
     enabled.dedup();
 
+    let exe_path = cfg
+        .unlinked_exe_path
+        .clone()
+        .or_else(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().to_string()));
+    if let Some(parent) = cfg_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     fs::write(&hook_js, HOOK_JS_SOURCE)
         .map_err(|e| format!("Failed to write {}: {e}", hook_js.display()))?;
     let json_val = serde_json::json!({
@@ -859,12 +1471,64 @@ pub fn save_ui_hook_config(cfg: &UiHookConfig) -> Result<(), String> {
         "activeHzMap": cfg.active_hz_map,
         "headsetFamily": cfg.headset_family,
         "adbPath": cfg.adb_path,
+        "uiMode": cfg.ui_mode,
+        "unlinkedExePath": exe_path,
     });
     let serialized = serde_json::to_string_pretty(&json_val)
         .map_err(|e| format!("Failed to serialize UI hook config: {e}"))?;
     fs::write(&cfg_path, serialized)
         .map_err(|e| format!("Failed to write {}: {e}", cfg_path.display()))?;
     Ok(())
+}
+
+/// Saves the user's preferred control mode (`"meta"` = inside Meta Horizon Link, `"app"` = inside UnLinked)
+/// and updates `unlinkedExePath`. Refreshes `meta_link_hz_hook.js` only if the hook is already installed.
+pub fn save_ui_mode_preference(mode: &str) -> Result<(), String> {
+    let (hook_js, cfg_path) = get_ui_hook_paths();
+    let mut cfg = read_ui_hook_config();
+    cfg.ui_mode = Some(mode.to_ascii_lowercase());
+    if let Ok(exe) = std::env::current_exe() {
+        cfg.unlinked_exe_path = Some(exe.to_string_lossy().to_string());
+    }
+    if let Some(parent) = cfg_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if hook_js.is_file() {
+        save_ui_hook_config(&cfg)?;
+    } else {
+        let json_val = serde_json::json!({
+            "extraRates": cfg.extra_rates,
+            "qproExtraRates": cfg.qpro_extra_rates,
+            "q3ExtraRates": cfg.q3_extra_rates,
+            "enabledHeadsets": cfg.enabled_headsets,
+            "customHz": cfg.custom_hz,
+            "activeHz": cfg.active_hz,
+            "activeHzMap": cfg.active_hz_map,
+            "headsetFamily": cfg.headset_family,
+            "adbPath": cfg.adb_path,
+            "uiMode": cfg.ui_mode,
+            "unlinkedExePath": cfg.unlinked_exe_path,
+        });
+        let serialized = serde_json::to_string_pretty(&json_val)
+            .map_err(|e| format!("Failed to serialize UI hook config: {e}"))?;
+        fs::write(&cfg_path, serialized)
+            .map_err(|e| format!("Failed to write {}: {e}", cfg_path.display()))?;
+    }
+    Ok(())
+}
+
+/// Ensures `unlinkedExePath` in `meta_link_hz_config.json` points to the active executable
+/// and refreshes `meta_link_hz_hook.js` if already installed so Meta Horizon Link gets the latest Advanced submenu.
+pub fn sync_unlinked_exe_path_if_installed() {
+    let (hook_js, _cfg_path) = get_ui_hook_paths();
+    if !hook_js.is_file() {
+        return;
+    }
+    let mut cfg = read_ui_hook_config();
+    if let Ok(exe) = std::env::current_exe() {
+        cfg.unlinked_exe_path = Some(exe.to_string_lossy().to_string());
+    }
+    let _ = save_ui_hook_config(&cfg);
 }
 
 pub fn clear_ui_hook_active_hz() -> Result<bool, String> {
@@ -1480,6 +2144,14 @@ mod tests {
         assert!(HOOK_JS_SOURCE.contains("classifyHeadset"));
         assert!(HOOK_JS_SOURCE.contains("activeHzMap"));
         assert!(HOOK_JS_SOURCE.contains("Custom Hz"));
+        assert!(HOOK_JS_SOURCE.contains("q3-hz-warn"));
+        assert!(HOOK_JS_SOURCE.contains("q3-adv-box"));
+        assert!(HOOK_JS_SOURCE.contains("q3-adv-panel"));
+        assert!(HOOK_JS_SOURCE.contains("--set-encode-width"));
+        assert!(HOOK_JS_SOURCE.contains("--set-bitrate"));
+        assert!(HOOK_JS_SOURCE.contains("--set-asw"));
+        assert!(HOOK_JS_SOURCE.contains("--pred-preset"));
+        assert!(HOOK_JS_SOURCE.contains("--restart-link-service"));
         assert_eq!(
             HOOK_JS_SOURCE.matches('{').count(),
             HOOK_JS_SOURCE.matches('}').count()

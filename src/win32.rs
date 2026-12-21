@@ -48,6 +48,8 @@ pub struct RemoteHeadsetReg {
     pub dbr_max: Option<u32>,
     #[serde(rename = "EncodeWidth")]
     pub encode_width: Option<u32>,
+    #[serde(rename = "AppWidth")]
+    pub app_width: Option<u32>,
     #[serde(rename = "HEVC")]
     pub hevc: Option<u32>,
     #[serde(rename = "NumSlices")]
@@ -63,6 +65,8 @@ pub struct ElevatedOps {
     pub restart_service: bool,
     #[serde(default)]
     pub inject_hook: bool,
+    #[serde(default)]
+    pub restart_and_inject: bool,
     #[serde(default)]
     pub stop_watch: bool,
 }
@@ -234,6 +238,7 @@ pub fn read_hkcu_remote_headset() -> RemoteHeadsetReg {
             out.dbr = reg_query_dword(hkey, "DBR");
             out.dbr_max = reg_query_dword(hkey, "DBRMax");
             out.encode_width = reg_query_dword(hkey, "EncodeWidth");
+            out.app_width = reg_query_dword(hkey, "AppWidth");
             out.hevc = reg_query_dword(hkey, "HEVC");
             out.num_slices = reg_query_dword(hkey, "NumSlices");
             RegCloseKey(hkey);
@@ -266,6 +271,7 @@ pub fn write_hkcu_remote_headset(reg: &RemoteHeadsetReg) -> Result<(), String> {
             ("DBR", reg.dbr),
             ("DBRMax", reg.dbr_max),
             ("EncodeWidth", reg.encode_width),
+            ("AppWidth", reg.app_width),
             ("HEVC", reg.hevc),
             ("NumSlices", reg.num_slices),
         ];
@@ -596,6 +602,16 @@ pub fn execute_elevated_ops_direct(ops: &ElevatedOps) -> ElevatedResult {
 
     if ops.inject_hook {
         match crate::hook::inject_into_ovr_server() {
+            Ok(m) => messages.push(m),
+            Err(e) => {
+                messages.push(e);
+                return ElevatedResult { ok: false, messages };
+            }
+        }
+    }
+
+    if ops.restart_and_inject {
+        match crate::hook::restart_ovr_service_and_inject() {
             Ok(m) => messages.push(m),
             Err(e) => {
                 messages.push(e);

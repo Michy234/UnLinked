@@ -32,7 +32,8 @@ use scanner::{
     find_capnp_timing_sites, find_disco_highwind_fps_cap,
     find_disco_send_gpu_stream_channel_did_create, find_disco_send_invite_accepted,
     find_disco_serialize_encoder_params, find_disco_session_did_start_hz_assert,
-    find_scalability_init_display, find_text_section_in_module, scale_packed_vsync_us,
+    find_scalability_init_display, find_text_section_in_module,
+    find_v2_configure_invite_ok_refresh_write, scale_packed_vsync_us,
 };
 
 #[repr(C)]
@@ -94,6 +95,10 @@ static DLL_MODULE: AtomicUsize = AtomicUsize::new(0);
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 
 static ORIG_SCAL_V2: AtomicUsize = AtomicUsize::new(0);
+static ORIG_SCAL_V2_UPDATE_TIMINGS: AtomicUsize = AtomicUsize::new(0);
+static SCAL_V2_VTABLE_HOOKED: AtomicBool = AtomicBool::new(false);
+static SCAL_V2_VTABLE_WARNED: AtomicBool = AtomicBool::new(false);
+static V2_INVITE_OK_RESUME: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SCAL_V3: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SCAL_V3_UPDATE_TIMINGS: AtomicUsize = AtomicUsize::new(0);
 static SCAL_V3_VTABLE_HOOKED: AtomicBool = AtomicBool::new(false);
@@ -291,13 +296,23 @@ fn build_adb_sync_shell_cmd(hz: u32, force_non_standard: bool) -> String {
          NEED={force_flag}; \
          if [ \"$DEV\" = \"monterey\" ] && [ {hz} -gt 72 ]; then NEED=1; fi; \
          if [ \"$DEV\" = \"seacliff\" ] && [ {hz} -gt 90 ]; then NEED=1; fi; \
-         if [ \"$DEV\" = \"eureka\" ] && [ {hz} -gt 120 ]; then NEED=1; fi; \
+         if [ \"$DEV\" = \"eureka\" ]; then \
+           if [ {hz} -gt 120 ]; then \
+             setprop debug.oculus.allRefreshRates 1; \
+             setprop debug.oculus.refreshRate {hz}; \
+             setprop debug.oculus.forceDisplayScaling {scaling}; \
+             echo OK:$DEV:{hz}:{scaling}; \
+           else \
+             setprop debug.oculus.forceDisplayScaling 0; \
+             setprop debug.oculus.refreshRate {hz}; \
+             echo RESET:$DEV:{hz}:0; \
+           fi; \
+           exit 0; \
+         fi; \
          if [ \"$NEED\" != \"1\" ]; then echo SKIP:$DEV:{hz}; exit 0; fi; \
          setprop debug.oculus.allRefreshRates 1; \
          setprop debug.oculus.refreshRate {hz}; \
-         if [ \"$DEV\" = \"eureka\" ]; then \
-           setprop debug.oculus.forceDisplayScaling {scaling}; \
-         elif [ \"$DEV\" = \"monterey\" ] || [ \"$DEV\" = \"seacliff\" ]; then \
+         if [ \"$DEV\" = \"monterey\" ] || [ \"$DEV\" = \"seacliff\" ]; then \
            setprop debug.sf.refresh_rate {hz} 2>/dev/null || true; \
            settings put global peak_refresh_rate {hz} 2>/dev/null || true; \
            settings put global min_refresh_rate {hz} 2>/dev/null || true; \
@@ -312,7 +327,7 @@ fn should_trigger_adb_sync(hz: u32, exact_found: bool) -> bool {
     if !(45..=240).contains(&hz) {
         return false;
     }
-    if exact_found && hz <= 72 {
+    if exact_found && hz < 60 {
         return false;
     }
     let now_ms = SystemTime::now()
@@ -559,6 +574,14 @@ unsafe fn handle_scalability_init(
 }
 
 unsafe extern "C" fn detour_scal_v2(this: *mut u8, rates_span: *const RateSpan, hmd_desc: *const u8) {
+    maybe_hook_scal_vtable(
+        "ScalV2",
+        this,
+        &SCAL_V2_VTABLE_HOOKED,
+        &SCAL_V2_VTABLE_WARNED,
+        &ORIG_SCAL_V2_UPDATE_TIMINGS,
+        detour_scal_v2_update_timings,
+    );
     handle_scalability_init(
         "ScalV2",
         ORIG_SCAL_V2.load(Ordering::Acquire),
@@ -568,8 +591,15 @@ unsafe extern "C" fn detour_scal_v2(this: *mut u8, rates_span: *const RateSpan, 
     );
 }
 
-unsafe fn maybe_hook_scal_v3_vtable(this: *mut u8) {
-    if this.is_null() || SCAL_V3_VTABLE_HOOKED.load(Ordering::Acquire) {
+unsafe fn maybe_hook_scal_vtable(
+    tag: &str,
+    this: *mut u8,
+    hooked: &AtomicBool,
+    warned: &AtomicBool,
+    orig_slot: &AtomicUsize,
+    detour: unsafe extern "C" fn(*mut u8, *const TimingEntry32),
+) {
+    if this.is_null() || hooked.load(Ordering::Acquire) {
         return;
     }
     let vtable = *(this as *const *mut usize);
@@ -588,40 +618,44 @@ unsafe fn maybe_hook_scal_v3_vtable(this: *mut u8) {
     ];
     let head = slice::from_raw_parts(orig_fn, EXPECT.len());
     if head != EXPECT {
-        if SCAL_V3_VTABLE_WARNED
+        if warned
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
             log_line(&format!(
-                "WARN: ScalabilityManager vtable[3] at {:p} prologue mismatch: {:02X?}",
+                "WARN: {tag} ScalabilityManager vtable[3] at {:p} prologue mismatch: {:02X?}",
                 orig_fn, head
             ));
         }
         return;
     }
-    if SCAL_V3_VTABLE_HOOKED
+    if hooked
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
-        ORIG_SCAL_V3_UPDATE_TIMINGS.store(orig_fn as usize, Ordering::Release);
-        let new_bytes = (detour_scal_v3_update_timings as *const () as usize).to_le_bytes();
+        orig_slot.store(orig_fn as usize, Ordering::Release);
+        let new_bytes = (detour as *const () as usize).to_le_bytes();
         match patch_bytes_in_memory(slot_ptr as *mut u8, &new_bytes) {
             Ok(_) => log_line(&format!(
-                "Hooked ScalabilityManager::updateStreamingTimings vtable[3] at {:p} (orig {:p})",
+                "Hooked {tag} ScalabilityManager::updateStreamingTimings vtable[3] at {:p} (orig {:p})",
                 slot_ptr, orig_fn
             )),
             Err(e) => {
-                SCAL_V3_VTABLE_HOOKED.store(false, Ordering::Release);
+                hooked.store(false, Ordering::Release);
                 log_line(&format!(
-                    "ERROR hooking ScalabilityManager::updateStreamingTimings vtable[3]: {e}"
+                    "ERROR hooking {tag} ScalabilityManager::updateStreamingTimings vtable[3]: {e}"
                 ));
             }
         }
     }
 }
 
-unsafe extern "C" fn detour_scal_v3_update_timings(this: *mut u8, entry: *const TimingEntry32) {
-    let orig_addr = ORIG_SCAL_V3_UPDATE_TIMINGS.load(Ordering::Acquire);
+unsafe fn handle_scal_update_timings(
+    tag: &str,
+    orig_addr: usize,
+    this: *mut u8,
+    entry: *const TimingEntry32,
+) {
     if orig_addr == 0 {
         return;
     }
@@ -633,7 +667,7 @@ unsafe extern "C" fn detour_scal_v3_update_timings(this: *mut u8, entry: *const 
     let pc_hz = *(this.add(0x1A0) as *const u32);
     let e = &*entry;
     log_line(&format!(
-        "ScalV3::updateStreamingTimings: ack_hz={} pc_hz={} t0={:.6} t1={:.6} lo={}us hi={}us",
+        "{tag}::updateStreamingTimings: ack_hz={} pc_hz={} t0={:.6} t1={:.6} lo={}us hi={}us",
         e.hz,
         pc_hz,
         e.t0,
@@ -651,7 +685,7 @@ unsafe extern "C" fn detour_scal_v3_update_timings(this: *mut u8, entry: *const 
             _pad1: e._pad1,
         };
         log_line(&format!(
-            "ScalV3::updateStreamingTimings: SCALED {} -> {} Hz (t0={:.6} [kept], t1={:.6} [kept], lo={}us, hi={}us)",
+            "{tag}::updateStreamingTimings: SCALED {} -> {} Hz (t0={:.6} [kept], t1={:.6} [kept], lo={}us, hi={}us)",
             e.hz,
             pc_hz,
             scaled.t0,
@@ -665,8 +699,33 @@ unsafe extern "C" fn detour_scal_v3_update_timings(this: *mut u8, entry: *const 
     }
 }
 
+unsafe extern "C" fn detour_scal_v2_update_timings(this: *mut u8, entry: *const TimingEntry32) {
+    handle_scal_update_timings(
+        "ScalV2",
+        ORIG_SCAL_V2_UPDATE_TIMINGS.load(Ordering::Acquire),
+        this,
+        entry,
+    );
+}
+
+unsafe extern "C" fn detour_scal_v3_update_timings(this: *mut u8, entry: *const TimingEntry32) {
+    handle_scal_update_timings(
+        "ScalV3",
+        ORIG_SCAL_V3_UPDATE_TIMINGS.load(Ordering::Acquire),
+        this,
+        entry,
+    );
+}
+
 unsafe extern "C" fn detour_scal_v3(this: *mut u8, rates_span: *const RateSpan, hmd_desc: *const u8) {
-    maybe_hook_scal_v3_vtable(this);
+    maybe_hook_scal_vtable(
+        "ScalV3",
+        this,
+        &SCAL_V3_VTABLE_HOOKED,
+        &SCAL_V3_VTABLE_WARNED,
+        &ORIG_SCAL_V3_UPDATE_TIMINGS,
+        detour_scal_v3_update_timings,
+    );
     handle_scalability_init(
         "ScalV3",
         ORIG_SCAL_V3.load(Ordering::Acquire),
@@ -712,6 +771,14 @@ unsafe fn handle_find_timing(
     let found_hz = *(reader.data as *const u32);
     if found_hz == requested_hz {
         log_line(&format!("Capnp[{slot}]: matched native {found_hz} Hz"));
+        return res;
+    }
+
+    let synth_hz = LAST_SYNTH_HZ.load(Ordering::Acquire);
+    if requested_hz < found_hz && requested_hz != synth_hz {
+        log_line(&format!(
+            "Capnp[{slot}]: skipped downgrade {found_hz} Hz -> {requested_hz} Hz (synth_hz={synth_hz})"
+        ));
         return res;
     }
 
@@ -779,6 +846,67 @@ unsafe extern "C" fn detour_build_1(handler: *mut u8, arg2: *const u8) -> u8 {
     handle_build_refresh(1, handler, arg2)
 }
 
+#[no_mangle]
+extern "C" fn v2_spoof_invite_hz(wire_hz: u32) -> u32 {
+    let synth_hz = LAST_SYNTH_HZ.load(Ordering::Acquire);
+    let native_hz = LAST_BEST_NATIVE_HZ.load(Ordering::Acquire);
+    if wire_hz != 0
+        && synth_hz != 0
+        && wire_hz == synth_hz
+        && native_hz > 0
+        && native_hz != wire_hz
+    {
+        log_line(&format!(
+            "V2InviteOk: SPOOFED wire InviteOk.refreshRate {wire_hz} -> {native_hz} Hz (PC stays at {wire_hz} Hz)"
+        ));
+        return native_hz;
+    }
+    log_line(&format!(
+        "V2InviteOk: wire_hz={wire_hz} (synth_hz={synth_hz}, native_hz={native_hz})"
+    ));
+    wire_hz
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" {
+    fn v2_invite_ok_hz_stub();
+}
+
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    ".global v2_invite_ok_hz_stub",
+    "v2_invite_ok_hz_stub:",
+    "mov ecx, dword ptr [rax]",
+    "pushfq",
+    "push rax",
+    "push rdx",
+    "push r8",
+    "push r9",
+    "push r10",
+    "push r11",
+    "mov r11, rsp",
+    "and rsp, -16",
+    "sub rsp, 0x30",
+    "mov qword ptr [rsp+0x20], r11",
+    "call {spoof_fn}",
+    "mov ecx, eax",
+    "mov rsp, qword ptr [rsp+0x20]",
+    "pop r11",
+    "pop r10",
+    "pop r9",
+    "pop r8",
+    "pop rdx",
+    "pop rax",
+    "popfq",
+    "mov dword ptr [rbx+0x2C], ecx",
+    "mov rax, qword ptr [rbp+0x1F8]",
+    "mov ecx, dword ptr [rax+0x1BC]",
+    "mov dword ptr [rbx+0x30], ecx",
+    "jmp qword ptr [rip + {resume}]",
+    spoof_fn = sym v2_spoof_invite_hz,
+    resume = sym V2_INVITE_OK_RESUME,
+);
+
 unsafe fn hook_remote_headset_v2(base: *mut u8) -> Result<(), String> {
     let sec = find_text_section_in_module(base)?;
     let text_ptr = base.add(sec.offset);
@@ -827,6 +955,45 @@ unsafe fn hook_remote_headset_v2(base: *mut u8) -> Result<(), String> {
             "Hooked RemoteHeadset.dll CapnProto slot {slot}: find={:p} build={:p} je={:p} (orig={orig_je:02X?}) hz_off=0x{:X}",
             find_target, build_target, je_ptr, site.hz_field_off
         ));
+    }
+
+    let assert_hits = find_disco_session_did_start_hz_assert(text);
+    if assert_hits.len() == 1 {
+        let assert_ptr = text_ptr.add(assert_hits[0]);
+        let orig_bytes = patch_bytes_in_memory(assert_ptr, &[0x90, 0x90, 0x90, 0x90, 0x90, 0x90])?;
+        log_line(&format!(
+            "Patched RemoteHeadset.dll sessionDidStart Hz assert at {:p} (orig={orig_bytes:02X?})",
+            assert_ptr
+        ));
+    } else {
+        log_line(&format!(
+            "WARN: RemoteHeadset.dll sessionDidStart Hz assert expected 1 hit, found {}",
+            assert_hits.len()
+        ));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let invite_hits = find_v2_configure_invite_ok_refresh_write(text);
+        if invite_hits.len() == 1 {
+            let invite_target = text_ptr.add(invite_hits[0]);
+            V2_INVITE_OK_RESUME.store((invite_target as usize) + 21, Ordering::Release);
+            let _ = install_detour(
+                invite_target,
+                21,
+                v2_invite_ok_hz_stub as *const () as *const u8,
+            )?;
+            log_line(&format!(
+                "Hooked RemoteHeadset.dll configureInviteOk InviteOk.refreshRate write at {:p} (resume {:p})",
+                invite_target,
+                V2_INVITE_OK_RESUME.load(Ordering::Acquire) as *const u8
+            ));
+        } else {
+            log_line(&format!(
+                "WARN: RemoteHeadset.dll configureInviteOk refreshRate write expected 1 hit, found {}",
+                invite_hits.len()
+            ));
+        }
     }
 
     Ok(())
@@ -1156,9 +1323,26 @@ mod tests {
         assert!(cmd_207.contains("forceDisplayScaling 0"));
         assert!(cmd_207.contains("debug.oculus.refreshRate 207"));
 
+        let cmd_120 = build_adb_sync_shell_cmd(120, false);
+        assert!(cmd_120.contains("RESET:$DEV:120:0"));
+        assert!(cmd_120.contains("setprop debug.oculus.forceDisplayScaling 0"));
+
         let cmd_240 = build_adb_sync_shell_cmd(240, true);
         assert!(cmd_240.contains("NEED=1;"));
         assert!(cmd_240.contains("forceDisplayScaling 1"));
         assert!(cmd_240.contains("settings put system peak_refresh_rate 240"));
+    }
+
+    #[test]
+    fn v2_spoof_invite_hz_only_spoofs_active_synth_rate() {
+        LAST_BEST_NATIVE_HZ.store(120, Ordering::Release);
+        LAST_SYNTH_HZ.store(0, Ordering::Release);
+        assert_eq!(v2_spoof_invite_hz(120), 120);
+        assert_eq!(v2_spoof_invite_hz(200), 200);
+
+        LAST_SYNTH_HZ.store(200, Ordering::Release);
+        assert_eq!(v2_spoof_invite_hz(200), 120);
+        assert_eq!(v2_spoof_invite_hz(120), 120);
+        assert_eq!(v2_spoof_invite_hz(165), 165);
     }
 }

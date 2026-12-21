@@ -31,12 +31,18 @@ fn push_dir_entry(buf: &mut Vec<u8>, id: u32, offset_or_subdir: u32) {
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=assets/icon.png");
+    println!("cargo:rerun-if-changed=assets/quest1.png");
+    println!("cargo:rerun-if-changed=assets/questpro.png");
+    println!("cargo:rerun-if-changed=assets/quest3.png");
     println!("cargo:rerun-if-changed=quest1_module/q1_link_104hz.zip");
     println!("cargo:rerun-if-changed=hook/Cargo.toml");
     println!("cargo:rerun-if-changed=hook/src/lib.rs");
     println!("cargo:rerun-if-changed=hook/src/detour.rs");
     println!("cargo:rerun-if-changed=hook/src/scanner.rs");
     println!("cargo:rerun-if-env-changed=UNLINKED_HOOK_DLL");
+    println!("cargo:rerun-if-env-changed=LINKPRED_HOOK_DLL");
+    println!("cargo:rerun-if-changed=linkpred/build/Release/LinkPredHook.dll");
+    println!("cargo:rerun-if-changed=../build/Release/LinkPredHook.dll");
 
     let ico_bytes = fs::read("assets/icon.ico").expect("assets/icon.ico not found");
     assert!(ico_bytes.len() >= 6, "icon.ico too small");
@@ -252,6 +258,75 @@ fn main() {
             .unwrap_or_else(|| hook_target_dir.join("release/ovr_timing_hook.dll"));
         fs::copy(&built, &hook_out).unwrap_or_else(|e| {
             panic!("Failed to copy built hook DLL {} to {}: {e}", built.display(), hook_out.display())
+        });
+    }
+
+    // Embed LinkPredHook.dll (in-memory controller prediction hook) into UnLinked.exe.
+    let pred_out = out_dir.join("LinkPredHook.dll");
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let mut pred_src: Option<PathBuf> = None;
+    if let Ok(explicit) = env::var("LINKPRED_HOOK_DLL") {
+        let p = PathBuf::from(explicit);
+        if p.is_file() {
+            pred_src = Some(p);
+        } else {
+            panic!("LINKPRED_HOOK_DLL points to missing file: {}", p.display());
+        }
+    }
+    if pred_src.is_none() {
+        let candidates = [
+            manifest_dir.join("linkpred/build/Release/LinkPredHook.dll"),
+            manifest_dir.join("../build/Release/LinkPredHook.dll"),
+            manifest_dir.join("assets/LinkPredHook.dll"),
+        ];
+        for c in candidates {
+            if c.is_file() {
+                pred_src = Some(c);
+                break;
+            }
+        }
+    }
+    if let Some(src) = pred_src {
+        fs::copy(&src, &pred_out).unwrap_or_else(|e| {
+            panic!("Failed to copy {} to {}: {e}", src.display(), pred_out.display())
+        });
+    } else {
+        // Fallback: automatically build LinkPredHook.dll via CMake when not prebuilt.
+        let lp_src = manifest_dir.join("linkpred");
+        let lp_build = out_dir.join("linkpred-build");
+        let cfg_status = std::process::Command::new("cmake")
+            .args([
+                "-S",
+                &lp_src.to_string_lossy(),
+                "-B",
+                &lp_build.to_string_lossy(),
+                "-A",
+                "x64",
+            ])
+            .status()
+            .expect("LinkPredHook.dll not found and failed to invoke cmake; install CMake/MSVC or set LINKPRED_HOOK_DLL");
+        assert!(cfg_status.success(), "cmake configure for linkpred/LinkPredHook.dll failed");
+
+        let bld_status = std::process::Command::new("cmake")
+            .args([
+                "--build",
+                &lp_build.to_string_lossy(),
+                "--config",
+                "Release",
+                "--target",
+                "LinkPredHook",
+            ])
+            .status()
+            .expect("failed to invoke cmake --build for LinkPredHook.dll");
+        assert!(bld_status.success(), "cmake build for linkpred/LinkPredHook.dll failed");
+
+        let built = lp_build.join("Release/LinkPredHook.dll");
+        fs::copy(&built, &pred_out).unwrap_or_else(|e| {
+            panic!(
+                "Failed to copy built LinkPredHook.dll {} to {}: {e}",
+                built.display(),
+                pred_out.display()
+            )
         });
     }
 }

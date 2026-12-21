@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const APP_TITLE: &str = "UnLinked";
-pub const APP_VERSION: &str = "4.0";
+pub const APP_VERSION: &str = "4.1";
 
 pub const REMOTE_HEADSET_KEY: &str = r"Software\Oculus\RemoteHeadset";
 pub const OCULUS_HKLM_KEY: &str = r"Software\Oculus";
@@ -20,6 +20,9 @@ pub const Q3_MAX_HZ: u32 = 240;
 pub const HOOK_DLL_NAME: &str = "ovr_timing_hook.dll";
 
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+pub const QUEST1_PNG: &[u8] = include_bytes!("../assets/quest1.png");
+pub const QUESTPRO_PNG: &[u8] = include_bytes!("../assets/questpro.png");
+pub const QUEST3_PNG: &[u8] = include_bytes!("../assets/quest3.png");
 pub const Q1_MODULE_ZIP: &[u8] = include_bytes!("../quest1_module/q1_link_104hz.zip");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

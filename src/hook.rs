@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::mem;
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::thread;
@@ -34,7 +35,24 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 use crate::config::HOOK_DLL_NAME;
 use crate::logger;
-use crate::win32::{get_oculus_local_dir, read_hkcu_remote_headset, to_wide_null};
+use crate::pred;
+use crate::win32::{get_oculus_local_dir, read_hkcu_remote_headset, to_wide_null, CREATE_NO_WINDOW};
+
+static WATCH_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+unsafe extern "system" fn watch_ctrl_handler(ctrl_type: u32) -> i32 {
+    // CTRL_C_EVENT=0, CTRL_BREAK_EVENT=1, CTRL_CLOSE_EVENT=2, CTRL_SHUTDOWN_EVENT=6
+    if matches!(ctrl_type, 0 | 1 | 2 | 6) {
+        WATCH_STOP.store(true, std::sync::atomic::Ordering::Release);
+        pred::signal_shutdown_event();
+        if matches!(ctrl_type, 2 | 6) {
+            thread::sleep(Duration::from_millis(700));
+        }
+        1
+    } else {
+        0
+    }
+}
 
 const TARGET_EXE: &str = "OVRServer_x64.exe";
 const WATCH_PID_FILE: &str = "unlinked_watch.pid";
@@ -343,26 +361,126 @@ fn inject_dll_into_pid(pid: u32, dll_path: &Path) -> Result<(), String> {
     }
 }
 
+fn restart_ovr_service_and_inject_with_dll(dll_path: &Path, reason: &str) -> Result<String, String> {
+    // Temporarily clear RefreshRate > 120 so the fresh OVRServer doesn't abort
+    // with `-6100 No timing info` before we finish injecting ovr_timing_hook.dll.
+    let prev_hz = read_hkcu_remote_headset().refresh_rate.filter(|&h| h > 120);
+    if let Some(hz) = prev_hz {
+        logger::log_event(
+            "HOOK",
+            &format!("Temporarily clearing RefreshRate={hz} Hz during OVRService restart ({reason})."),
+        );
+        let _ = crate::win32::delete_hkcu_refresh_rate();
+    }
+
+    let restart_res = crate::win32::restart_or_start_ovr_service();
+    if let Err(e) = restart_res {
+        // If zombie OVRServer hung stop, force-kill it once and retry.
+        logger::log_event(
+            "HOOK",
+            &format!("OVRService restart attempt 1 failed ({e}); forcing {TARGET_EXE} exit."),
+        );
+        let _ = std::process::Command::new("taskkill.exe")
+            .args(["/F", "/IM", TARGET_EXE])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .and_then(|mut c| c.wait());
+        thread::sleep(Duration::from_millis(600));
+        if let Err(e2) = crate::win32::restart_or_start_ovr_service() {
+            if let Some(hz) = prev_hz {
+                let mut reg = read_hkcu_remote_headset();
+                reg.refresh_rate = Some(hz);
+                let _ = crate::win32::write_hkcu_remote_headset(&reg);
+            }
+            return Err(format!("Failed to restart {TARGET_EXE}: {e2}"));
+        }
+    }
+
+    let wait_deadline = Instant::now() + Duration::from_secs(15);
+    let ready = loop {
+        match find_ovr_server_process()? {
+            Some((pid, threads)) if threads >= 5 => break Ok((pid, threads)),
+            Some((pid, threads)) if Instant::now() >= wait_deadline => {
+                break Err(format!(
+                    "{TARGET_EXE} (PID {pid}) still has only {threads} thread(s) after restarting OVRService."
+                ));
+            }
+            None if Instant::now() >= wait_deadline => {
+                break Err(format!("{TARGET_EXE} did not start after restarting OVRService."));
+            }
+            _ => thread::sleep(Duration::from_millis(250)),
+        }
+    };
+
+    let (p, t) = match ready {
+        Ok(v) => v,
+        Err(e) => {
+            if let Some(hz) = prev_hz {
+                let mut reg = read_hkcu_remote_headset();
+                reg.refresh_rate = Some(hz);
+                let _ = crate::win32::write_hkcu_remote_headset(&reg);
+            }
+            return Err(e);
+        }
+    };
+
+    let inj_res = if matches!(is_module_loaded(p, HOOK_DLL_NAME), Ok(true)) {
+        Ok(())
+    } else {
+        inject_dll_into_pid(p, dll_path)
+    };
+    if inj_res.is_ok() {
+        thread::sleep(Duration::from_millis(500));
+    }
+    if let Some(hz) = prev_hz {
+        let mut reg = read_hkcu_remote_headset();
+        reg.refresh_rate = Some(hz);
+        let _ = crate::win32::write_hkcu_remote_headset(&reg);
+    }
+    inj_res?;
+    Ok(format!(
+        "Restarted OVRService and enabled High-Hz Mode in {TARGET_EXE} (PID {p}, {t} threads). New stream settings are active."
+    ))
+}
+
+pub fn restart_ovr_service_and_inject() -> Result<String, String> {
+    if let Err(e) = enable_debug_privilege() {
+        logger::log_event("HOOK", &format!("SeDebugPrivilege warning: {e}"));
+    }
+    let dll_path = extract_hook_dll()?;
+    restart_ovr_service_and_inject_with_dll(&dll_path, "apply stream settings")
+}
+
 pub fn inject_into_ovr_server() -> Result<String, String> {
     if let Err(e) = enable_debug_privilege() {
         logger::log_event("HOOK", &format!("SeDebugPrivilege warning: {e}"));
     }
     let dll_path = extract_hook_dll()?;
 
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let (pid, threads) = loop {
+    let probe_deadline = Instant::now() + Duration::from_secs(3);
+    let initial = loop {
         match find_ovr_server_process()? {
-            Some((pid, threads)) if threads >= 5 => break (pid, threads),
-            Some((pid, threads)) if Instant::now() >= deadline => {
-                return Err(format!(
-                    "{TARGET_EXE} (PID {pid}) has only {threads} thread(s); it appears crashed or terminating."
-                ));
+            Some((pid, threads)) if threads >= 5 => break Some((pid, threads)),
+            Some((pid, threads)) if Instant::now() >= probe_deadline => {
+                logger::log_event(
+                    "HOOK",
+                    &format!(
+                        "{TARGET_EXE} (PID {pid}) stuck with {threads} thread(s); restarting OVRService safely to recover."
+                    ),
+                );
+                break None;
             }
-            None if Instant::now() >= deadline => {
-                return Err(format!("{TARGET_EXE} is not running. Start Meta Horizon Link / OVRService first."));
+            None if Instant::now() >= probe_deadline => {
+                logger::log_event("HOOK", &format!("{TARGET_EXE} not running; starting OVRService."));
+                break None;
             }
             _ => thread::sleep(Duration::from_millis(250)),
         }
+    };
+
+    let (pid, threads) = match initial {
+        Some(pair) => pair,
+        None => return restart_ovr_service_and_inject_with_dll(&dll_path, "zombie/stopped recovery"),
     };
 
     if let Ok(true) = is_module_loaded(pid, HOOK_DLL_NAME) {
@@ -424,6 +542,8 @@ pub fn stop_watcher_direct() -> Result<String, String> {
         let _ = fs::remove_file(&p);
         return Ok("Auto-inject watcher was already stopped (removed stale PID file).".to_string());
     }
+    pred::signal_shutdown_event();
+    thread::sleep(Duration::from_millis(700));
     unsafe {
         let h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
@@ -462,62 +582,107 @@ pub fn run_watch_loop() {
             return;
         }
     };
+
+    WATCH_STOP.store(false, std::sync::atomic::Ordering::Release);
+    unsafe {
+        let _ = windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(watch_ctrl_handler), 1);
+    }
+
+    let (h_ev, h_map, view) = pred::create_ipc_handles();
+    let mut pred_watcher = match pred::PredWatcher::new() {
+        Ok(w) => Some(w),
+        Err(e) => {
+            logger::log_event("PRED", &format!("Failed to initialize LinkPred watcher: {e}"));
+            eprintln!("Warning: LinkPred watcher unavailable: {e}");
+            None
+        }
+    };
+
     logger::log_event(
         "WATCH",
-        &format!("Started auto-inject watcher (pid={}, dll={})", std::process::id(), dll_path.display()),
+        &format!(
+            "Started unified UnLinked watcher (pid={}, ovr_dll={}, pred_active={})",
+            std::process::id(),
+            dll_path.display(),
+            pred_watcher.is_some()
+        ),
     );
     println!(
-        "Watching {TARGET_EXE} for auto-injection of {} (Ctrl+C to stop)...",
+        "UnLinked watcher active: {TARGET_EXE} ({}) + LinkPred client prediction (Ctrl+C to stop)...",
         dll_path.display()
     );
 
     let mut last_injected_pid = 0u32;
     let mut last_attempt_pid = 0u32;
     let mut last_attempt_at = Instant::now() - Duration::from_secs(10);
+    let mut loop_tick = 0u32;
 
-    loop {
-        match find_ovr_server_process() {
-            Ok(Some((pid, threads))) => {
-                if pid != last_injected_pid && threads >= 5 {
-                    let need_hook = match is_module_loaded(pid, HOOK_DLL_NAME) {
-                        Ok(true) => {
-                            last_injected_pid = pid;
-                            false
-                        }
-                        Ok(false) => true,
-                        Err(_) => false,
-                    };
-                    if need_hook
-                        && (pid != last_attempt_pid
-                            || last_attempt_at.elapsed() >= Duration::from_secs(3))
-                    {
-                        last_attempt_pid = pid;
-                        last_attempt_at = Instant::now();
-                        let reg_hz = read_hkcu_remote_headset().refresh_rate;
-                        match inject_dll_into_pid(pid, &dll_path) {
-                            Ok(()) => {
+    while !WATCH_STOP.load(std::sync::atomic::Ordering::Acquire) {
+        // Check OVRServer_x64.exe every ~300 ms (6 * 50 ms)
+        if (loop_tick % 6) == 0 {
+            match find_ovr_server_process() {
+                Ok(Some((pid, threads))) => {
+                    if pid != last_injected_pid && threads >= 5 {
+                        let need_hook = match is_module_loaded(pid, HOOK_DLL_NAME) {
+                            Ok(true) => {
                                 last_injected_pid = pid;
-                                let msg = format!(
-                                    "Auto-injected {HOOK_DLL_NAME} into {TARGET_EXE} (PID {pid}, threads={threads}, reg_hz={reg_hz:?})."
-                                );
-                                logger::log_event("WATCH", &msg);
-                                println!("{msg}");
+                                false
                             }
-                            Err(e) => {
-                                logger::log_event("WATCH", &format!("Auto-inject failed for PID {pid}: {e}"));
-                                eprintln!("Auto-inject failed for PID {pid}: {e}");
+                            Ok(false) => true,
+                            Err(_) => false,
+                        };
+                        if need_hook
+                            && (pid != last_attempt_pid
+                                || last_attempt_at.elapsed() >= Duration::from_secs(3))
+                        {
+                            last_attempt_pid = pid;
+                            last_attempt_at = Instant::now();
+                            let reg_hz = read_hkcu_remote_headset().refresh_rate;
+                            match inject_dll_into_pid(pid, &dll_path) {
+                                Ok(()) => {
+                                    last_injected_pid = pid;
+                                    let msg = format!(
+                                        "Auto-injected {HOOK_DLL_NAME} into {TARGET_EXE} (PID {pid}, threads={threads}, reg_hz={reg_hz:?})."
+                                    );
+                                    logger::log_event("WATCH", &msg);
+                                    println!("{msg}");
+                                }
+                                Err(e) => {
+                                    logger::log_event("WATCH", &format!("Auto-inject failed for PID {pid}: {e}"));
+                                    eprintln!("Auto-inject failed for PID {pid}: {e}");
+                                }
                             }
                         }
                     }
                 }
+                Ok(None) => {
+                    last_injected_pid = 0;
+                }
+                Err(_) => {}
             }
-            Ok(None) => {
-                last_injected_pid = 0;
-            }
-            Err(_) => {}
         }
-        thread::sleep(Duration::from_millis(300));
+
+        // Fast 50 ms LinkPred client watcher + 500 ms config/RefreshRate hot-sync
+        if let Some(ref mut pw) = pred_watcher {
+            pw.step();
+        }
+
+        loop_tick = loop_tick.wrapping_add(1);
+        thread::sleep(Duration::from_millis(50));
     }
+
+    pred::signal_shutdown_event();
+    thread::sleep(Duration::from_millis(700));
+    pred::unmap_shared_state(view);
+    unsafe {
+        if !h_map.is_null() {
+            CloseHandle(h_map);
+        }
+        if !h_ev.is_null() {
+            CloseHandle(h_ev);
+        }
+    }
+    let _ = fs::remove_file(&pid_file);
 }
 
 #[cfg(test)]

@@ -39,6 +39,19 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Build and test LinkPredHook.dll (C++20 / MinHook)
+        shell: pwsh
+        run: |
+          cmake -S linkpred -B linkpred/build -A x64
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          cmake --build linkpred/build --config Release
+          if ($LASTEXITCODE -ne 0) { throw "CMake Release build failed" }
+          & "linkpred/build/Release/LinkPredTests.exe"
+          if ($LASTEXITCODE -ne 0) { throw "LinkPredTests failed" }
+          $predDll = Join-Path $PWD "linkpred/build/Release/LinkPredHook.dll"
+          if (-not (Test-Path $predDll)) { throw "Missing built LinkPredHook.dll at $predDll" }
+          "LINKPRED_HOOK_DLL=$predDll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Test and build Quest 3 hook DLL
         shell: pwsh
         run: |

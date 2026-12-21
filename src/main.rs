@@ -7,6 +7,7 @@ mod gui;
 mod hook;
 mod logger;
 mod ops;
+mod pred;
 mod win32;
 
 use std::env;
@@ -31,6 +32,8 @@ use win32::{
 
 struct CliArgs {
     gui: bool,
+    advanced: bool,
+    ui_mode: Option<String>,
     help: bool,
     version: bool,
     install: bool,
@@ -42,8 +45,18 @@ struct CliArgs {
     export_log: bool,
     export_log_path: Option<String>,
     inject: bool,
+    restart_link_service: bool,
     watch: bool,
     stop_watch: bool,
+    pred_watch: bool,
+    pred_status: bool,
+    pred_preset: Option<pred::PredPreset>,
+    pred_offset: Option<f64>,
+    pred_calibrate: bool,
+    set_bitrate: Option<u32>,
+    set_encode_width: Option<Option<u32>>,
+    set_render_res: Option<Option<u32>>,
+    set_asw: Option<bool>,
     set_hz: Option<u32>,
     reset_hz: bool,
     target: Option<TargetMode>,
@@ -67,8 +80,18 @@ impl CliArgs {
             || self.check_ui
             || self.export_log
             || self.inject
+            || self.restart_link_service
             || self.watch
             || self.stop_watch
+            || self.pred_watch
+            || self.pred_status
+            || self.pred_preset.is_some()
+            || self.pred_offset.is_some()
+            || self.pred_calibrate
+            || self.set_bitrate.is_some()
+            || self.set_encode_width.is_some()
+            || self.set_render_res.is_some()
+            || self.set_asw.is_some()
             || self.set_hz.is_some()
             || self.reset_hz
     }
@@ -81,6 +104,8 @@ fn parse_str_flag(flag: &str, val: Option<String>) -> Result<String, String> {
 fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
     let mut args = CliArgs {
         gui: false,
+        advanced: false,
+        ui_mode: None,
         help: false,
         version: false,
         install: false,
@@ -92,8 +117,18 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
         export_log: false,
         export_log_path: None,
         inject: false,
+        restart_link_service: false,
         watch: false,
         stop_watch: false,
+        pred_watch: false,
+        pred_status: false,
+        pred_preset: None,
+        pred_offset: None,
+        pred_calibrate: false,
+        set_bitrate: None,
+        set_encode_width: None,
+        set_render_res: None,
+        set_asw: None,
         set_hz: None,
         reset_hz: false,
         target: None,
@@ -113,6 +148,18 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
             "-h" | "--help" => args.help = true,
             "-V" | "--version" => args.version = true,
             "--gui" => args.gui = true,
+            "--advanced" => args.advanced = true,
+            "--ui-mode" => {
+                let raw_m = parse_str_flag("--ui-mode", next())?;
+                let norm = match raw_m.trim().to_ascii_lowercase().as_str() {
+                    "meta" | "link" | "in_meta_link" => "meta".to_string(),
+                    "app" | "unlinked" | "unlinked_app" => "app".to_string(),
+                    "choose" | "reset" => "choose".to_string(),
+                    _ => return Err(format!("Invalid --ui-mode '{raw_m}'. Expected meta, app, or choose.")),
+                };
+                args.ui_mode = Some(norm);
+                i += 1;
+            }
             "--install" => args.install = true,
             "--remove" | "--reset" => args.remove = true,
             "--fix-launch" => args.fix_launch = true,
@@ -129,8 +176,83 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
                 }
             }
             "--inject" => args.inject = true,
+            "--restart-link-service" => args.restart_link_service = true,
             "--watch" => args.watch = true,
             "--stop-watch" => args.stop_watch = true,
+            "--pred-watch" => args.pred_watch = true,
+            "--pred-status" => args.pred_status = true,
+            "--pred-calibrate" => args.pred_calibrate = true,
+            "--set-bitrate" => {
+                let raw_b = parse_str_flag("--set-bitrate", next())?;
+                let val = raw_b.parse::<u32>().map_err(|_| {
+                    format!(
+                        "Invalid --set-bitrate '{raw_b}'. Expected {}-{} Mbps.",
+                        ops::BITRATE_MIN_MBPS,
+                        ops::BITRATE_MAX_MBPS
+                    )
+                })?;
+                args.set_bitrate = Some(val.clamp(ops::BITRATE_MIN_MBPS, ops::BITRATE_MAX_MBPS));
+                i += 1;
+            }
+            "--set-encode-width" => {
+                let raw_w = parse_str_flag("--set-encode-width", next())?;
+                let opt = if raw_w.eq_ignore_ascii_case("auto") || raw_w.trim() == "0" {
+                    None
+                } else {
+                    let val = raw_w.parse::<u32>().map_err(|_| {
+                        format!(
+                            "Invalid --set-encode-width '{raw_w}'. Expected auto or {}-{}.",
+                            ops::Q3_ENCODE_WIDTH_MIN,
+                            ops::Q3_ENCODE_WIDTH_MAX
+                        )
+                    })?;
+                    Some(val)
+                };
+                args.set_encode_width = Some(opt);
+                i += 1;
+            }
+            "--set-render-res" => {
+                let raw_r = parse_str_flag("--set-render-res", next())?;
+                let opt = if raw_r.eq_ignore_ascii_case("auto") || raw_r.trim() == "0" {
+                    None
+                } else {
+                    let val = raw_r.parse::<u32>().map_err(|_| {
+                        format!(
+                            "Invalid --set-render-res '{raw_r}'. Expected auto or {}-{}.",
+                            ops::Q3_RENDER_WIDTH_MIN,
+                            ops::Q3_RENDER_WIDTH_MAX
+                        )
+                    })?;
+                    Some(val)
+                };
+                args.set_render_res = Some(opt);
+                i += 1;
+            }
+            "--set-asw" => {
+                let raw_a = parse_str_flag("--set-asw", next())?;
+                let val = match raw_a.trim().to_ascii_lowercase().as_str() {
+                    "on" | "auto" | "1" | "true" => true,
+                    "off" | "0" | "false" => false,
+                    _ => return Err(format!("Invalid --set-asw '{raw_a}'. Expected on or off.")),
+                };
+                args.set_asw = Some(val);
+                i += 1;
+            }
+            "--pred-preset" => {
+                let raw_p = parse_str_flag("--pred-preset", next())?;
+                args.pred_preset = Some(pred::PredPreset::from_cli(&raw_p).ok_or_else(|| {
+                    format!("Invalid --pred-preset '{raw_p}'. Expected off, 72, 90, 120, 144, or custom.")
+                })?);
+                i += 1;
+            }
+            "--pred-offset" => {
+                let raw_o = parse_str_flag("--pred-offset", next())?;
+                let val = raw_o.parse::<f64>().map_err(|_| {
+                    format!("Invalid --pred-offset '{raw_o}'. Expected number in [-25.0, 50.0].")
+                })?;
+                args.pred_offset = Some(pred::clamp_offset_ms(val));
+                i += 1;
+            }
             "--reset-hz" => args.reset_hz = true,
             "--set-hz" => {
                 let raw_hz = parse_str_flag("--set-hz", next())?;
@@ -186,35 +308,48 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
 
 fn print_help() {
     println!(
-        "{APP_TITLE} v{APP_VERSION} - Universal one-click Meta Horizon Link unlocker (Quest 1, Quest Pro & Quest 3)
+        "{APP_TITLE} v{APP_VERSION} - Meta Horizon Link refresh-rate unlocker + controller prediction presets
 
 USAGE:
   UnLinked.exe [OPTIONS]
 
 Launch without arguments to open the native desktop window with headset mode selection.
-After installing, pick your refresh rate directly inside Meta Horizon Link -> Devices -> Graphics Preferences.
+After installing, pick your refresh rate directly inside Meta Horizon Link -> Devices -> Graphics Preferences,
+and switch controller prediction presets (native/default / 72 / 90 / 120 / 144 / Custom) right inside UnLinked.
 
 OPTIONS:
-  -h, --help             Show this help message
-  -V, --version          Print version
-      --gui              Launch the native desktop window
-      --target <MODE>    Select headset mode: quest1, questpro, or quest3
-      --install          Install the Meta Horizon Link patch (and Quest 3 hook / Quest 1 & Pro timing module)
-      --remove           Remove the patch, hook DLL, app.asar.bak restore, and overrides (also accepts --reset)
-      --inject           Extract and inject ovr_timing_hook.dll into OVRServer_x64.exe (Quest 3 >120 Hz)
-      --watch            Run elevated background watcher that auto-injects ovr_timing_hook.dll on OVRServer restarts
-      --stop-watch       Stop the running auto-inject watcher
-      --set-hz <HZ>      Set RefreshRate ({Q3_MIN_HZ}-{Q3_MAX_HZ}) and sync Quest 3 ADB props (auto scaling >207 Hz)
-      --reset-hz         Clear RefreshRate override and reset Quest 3 ADB scaling props
-      --fix-launch       Fix Meta Horizon Link failing to launch (clears RefreshRate and restarts OVRService)
-      --status           Show patch, hook, OVRService, app.asar, and connected headset status
-      --diagnose         Analyze latest OVRService log for bottlenecks and timing aborts
-      --check-ui         Print JSON status for app.asar V2 patches
-      --export-log [PATH] Export a full redacted support log (defaults to Desktop)
-      --no-restart       Skip restarting OVRService
-      --force            Bypass headset mode / boot / overclock safety checks during --install
-      --asar <PATH>      Explicit path to app.asar
-      --adb <PATH>       Explicit path to adb.exe
+  -h, --help                Show this help message
+  -V, --version             Print version
+      --gui                 Launch the native desktop window
+      --ui-mode <MODE>      Control UI mode: meta (inside Meta Horizon Link), app (UnLinked UI), or choose
+      --advanced            Open directly into Quest 3 Advanced settings (app UI mode)
+      --target <MODE>       Select headset mode: quest1, questpro, or quest3
+      --install             Install the Meta Horizon Link patch (and Quest 3 hook / LinkPred hook DLL)
+      --remove              Remove the patch, hook DLL, app.asar.bak restore, and overrides (also accepts --reset)
+      --inject              Extract and inject ovr_timing_hook.dll into OVRServer_x64.exe (Quest 3 >120 Hz)
+      --restart-link-service Restart OVRService cleanly and re-enable High-Hz Mode if active
+      --watch               Run elevated background watcher for OVRServer + LinkPred client prediction
+      --stop-watch          Stop the running auto-inject watcher
+      --pred-watch          Run LinkPred client-only prediction watcher (no OVRServer hook)
+      --pred-status         Show controller prediction preset, active Link Hz, and live telemetry
+      --pred-preset <P>     Set prediction preset: native/default, 72, 90, 120, 144, or custom
+      --pred-offset <MS>    Set custom controller prediction offset in ms ([-25.0, 50.0])
+      --pred-calibrate      Save live OculusDash.exe lead time for the active Link refresh rate
+      --set-render-res <W>  Set Quest 3 Rendering Resolution width (auto or 2048-5408)
+      --set-encode-width <W> Set Quest 3 Encode Width (auto or 1600-4096) with H.264 5-slice locked
+      --set-bitrate <MBPS>  Set Quest 3 H.264 5-slice bitrate (100-300 Mbps)
+      --set-asw <on|off>    Toggle Async Spacewarp (default off)
+      --set-hz <HZ>         Set RefreshRate ({Q3_MIN_HZ}-{Q3_MAX_HZ}) and sync Quest 3 ADB props (auto scaling >207 Hz)
+      --reset-hz            Clear RefreshRate override and reset Quest 3 ADB scaling props
+      --fix-launch          Fix Meta Horizon Link failing to launch (clears RefreshRate and restarts OVRService)
+      --status              Show patch, hook, OVRService, app.asar, and connected headset status
+      --diagnose            Analyze latest OVRService log for bottlenecks and timing aborts
+      --check-ui            Print JSON status for app.asar V2 patches
+      --export-log [PATH]   Export a full redacted support log (defaults to Desktop)
+      --no-restart          Skip restarting OVRService
+      --force               Bypass headset mode / boot / overclock safety checks during --install
+      --asar <PATH>         Explicit path to app.asar
+      --adb <PATH>          Explicit path to adb.exe
 
 NOTES:
   Quest 1 90/104 Hz boot patch: {Q1_DISCORD_URL} ({Q1_DISCORD_CHANNEL})
@@ -295,11 +430,62 @@ fn main() {
             process::exit(2);
         }
         detach_own_console_if_gui();
-        process::exit(launch_native_gui(&asar_path, args.adb.as_deref(), args.target));
+        process::exit(launch_native_gui(
+            &asar_path,
+            args.adb.as_deref(),
+            args.target,
+            args.advanced,
+            args.ui_mode.as_deref(),
+        ));
     }
 
     if args.watch {
         hook::run_watch_loop();
+        return;
+    }
+
+    if args.pred_watch {
+        if let Err(e) = pred::run_pred_watch_loop() {
+            eprintln!("{e}");
+            process::exit(1);
+        }
+        return;
+    }
+
+    if args.pred_preset.is_some() || args.pred_offset.is_some() {
+        let mut cfg = pred::load_pred_config();
+        if let Some(p) = args.pred_preset {
+            cfg.preset = p;
+        }
+        if let Some(off) = args.pred_offset {
+            cfg.custom_offset_ms = off;
+            if args.pred_preset.is_none() {
+                cfg.preset = pred::PredPreset::Custom;
+            }
+        }
+        match pred::save_and_sync_pred_config(&cfg, None) {
+            Ok(eff) => println!("Controller prediction updated: {}", eff.summary),
+            Err(e) => {
+                eprintln!("{e}");
+                process::exit(1);
+            }
+        }
+    }
+
+    if args.pred_calibrate {
+        match pred::calibrate_current_hz_from_telemetry() {
+            Ok((hz, lead, eff)) => {
+                println!("Calibrated {hz} Hz lead = {lead:.2} ms -> {}", eff.summary);
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                process::exit(1);
+            }
+        }
+    }
+
+    if args.pred_status {
+        println!("{}", pred::format_pred_status());
         return;
     }
 
@@ -317,6 +503,54 @@ fn main() {
             println!("{m}");
         }
         process::exit(if ok { 0 } else { 1 });
+    }
+
+    if args.restart_link_service {
+        let (ok, msgs) = ops::restart_link_service_action();
+        for m in msgs {
+            println!("{m}");
+        }
+        process::exit(if ok { 0 } else { 1 });
+    }
+
+    if let Some(opt_w) = args.set_encode_width {
+        let (ok, msgs) = ops::set_encode_width_action(opt_w);
+        for m in msgs {
+            println!("{m}");
+        }
+        if !ok {
+            process::exit(1);
+        }
+    }
+
+    if let Some(opt_r) = args.set_render_res {
+        let (ok, msgs) = ops::set_render_resolution_action(opt_r);
+        for m in msgs {
+            println!("{m}");
+        }
+        if !ok {
+            process::exit(1);
+        }
+    }
+
+    if let Some(mbps) = args.set_bitrate {
+        let (ok, msgs) = ops::set_bitrate_action(mbps);
+        for m in msgs {
+            println!("{m}");
+        }
+        if !ok {
+            process::exit(1);
+        }
+    }
+
+    if let Some(asw_on) = args.set_asw {
+        let (ok, msgs) = ops::set_asw_action(asw_on);
+        for m in msgs {
+            println!("{m}");
+        }
+        if !ok {
+            process::exit(1);
+        }
     }
 
     if let Some(hz) = args.set_hz {
@@ -441,5 +675,25 @@ mod tests {
         assert!(parse_args(&["--reset-hz".to_string()]).unwrap().has_any_action());
         assert_eq!(parse_args(&["--set-hz".to_string(), "207".to_string()]).unwrap().set_hz, Some(207));
         assert!(parse_args(&["--set-hz".to_string(), "300".to_string()]).is_err());
+
+        let ui_meta = parse_args(&["--gui".to_string(), "--ui-mode".to_string(), "meta".to_string()]).unwrap();
+        assert_eq!(ui_meta.ui_mode.as_deref(), Some("meta"));
+        let ui_app = parse_args(&["--gui".to_string(), "--ui-mode".to_string(), "app".to_string(), "--advanced".to_string()]).unwrap();
+        assert_eq!(ui_app.ui_mode.as_deref(), Some("app"));
+        assert!(ui_app.advanced);
+        assert!(parse_args(&["--ui-mode".to_string(), "bogus".to_string()]).is_err());
+        assert_eq!(
+            parse_args(&["--set-encode-width".to_string(), "3104".to_string()]).unwrap().set_encode_width,
+            Some(Some(3104))
+        );
+        assert_eq!(
+            parse_args(&["--set-encode-width".to_string(), "auto".to_string()]).unwrap().set_encode_width,
+            Some(None)
+        );
+        assert_eq!(
+            parse_args(&["--set-render-res".to_string(), "4128".to_string()]).unwrap().set_render_res,
+            Some(Some(4128))
+        );
+        assert!(parse_args(&["--restart-link-service".to_string()]).unwrap().has_any_action());
     }
 }
