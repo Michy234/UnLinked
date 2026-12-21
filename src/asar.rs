@@ -1315,7 +1315,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       function updateEncHint() {
         if (curEnc === null) encMeta.textContent = "Default";
         else if (isQ1) {
-          encMeta.textContent = curEnc <= 2064 ? "Fast (SD835-safe)" : (curEnc <= 2352 ? "Balanced" : "Heavy for Q1");
+          encMeta.textContent = curEnc <= 2064 ? "104 Hz sweet spot" : (curEnc <= 2352 ? "Balanced" : "Heavy for Q1");
         } else if (curEnc <= 3200) encMeta.textContent = "Recommended >144 Hz";
         else if (curEnc <= 3700) encMeta.textContent = "Balanced";
         else encMeta.textContent = "Heavy >120 Hz";
@@ -1418,9 +1418,8 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         : (isQ1
             ? [
                 { label: "Auto", val: null },
-                { label: "75", val: 75 },
                 { label: "100", val: 100 },
-                { label: "125", val: 125 },
+                { label: "120", val: 120 },
                 { label: "150", val: 150 },
                 { label: "200", val: 200 },
               ]
@@ -1618,6 +1617,29 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       });
 
       foot.appendChild(statusEl);
+      if (isQ1) {
+        var presetBtn = document.createElement("button");
+        presetBtn.type = "button";
+        presetBtn.textContent = "104 Hz Preset";
+        presetBtn.style.cssText =
+          "height:30px;padding:0 14px;border-radius:" + btnRad + ";border:0;cursor:pointer;" +
+          "background:" + metaPrimary + ";color:#ffffff;font-family:" + fontFam + ";font-size:12.5px;font-weight:600;transition:background-color 150ms;";
+        presetBtn.addEventListener("click", function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          curHevc = 0; curSlices = 5; curEnc = 2064; curBps = 120; curDbr = false;
+          writeFamilyStreamKeys("quest1", { HEVC: 0, NumSlices: 5, EncodeWidth: 2064, BitrateMbps: 120, DBR: 0, DBRMax: 250 });
+          if (typeof codecChips !== "undefined") { codecChips.refresh(); updateCodecHint(); }
+          if (typeof sliceChips !== "undefined") { sliceChips.refresh(); updateSliceHint(); }
+          encChips.refresh(); updateEncHint();
+          bpsSlider.value = "120"; paintRangeTrack(bpsSlider); bpsChips.refresh(); updateBpsHint();
+          if (typeof syncDbrToggle === "function") syncDbrToggle();
+          window.__q3PendingEncodeRestart = true;
+          enableNativeSaveButton();
+          setStatus("104 Hz preset saved (2064 · 120 Mbps · H.264 5-slice). Click Ok.", txtCol);
+        });
+        foot.appendChild(presetBtn);
+      }
       foot.appendChild(calBtn);
       panel.appendChild(foot);
 
