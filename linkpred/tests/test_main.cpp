@@ -84,7 +84,17 @@ void TestConfigParsing() {
 
 } // namespace
 
+static LONG WINAPI TestCrashFilter(EXCEPTION_POINTERS* ep) {
+    if (ep && ep->ExceptionRecord) {
+        std::fprintf(stderr, "CRASH: code=0x%08lX addr=%p\n",
+            static_cast<unsigned long>(ep->ExceptionRecord->ExceptionCode),
+            ep->ExceptionRecord->ExceptionAddress);
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 int main() {
+    SetUnhandledExceptionFilter(&TestCrashFilter);
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::printf("===================================================\n");
@@ -379,15 +389,20 @@ int main() {
     // --- Test 10: Clean unload ---
     std::printf("[Test] LinkPred_PrepareUnload and FreeLibrary...\n");
     fnPrepareUnload();
+    std::printf("  [10a] PrepareUnload ok\n");
     Check(FreeLibrary(hHook) != FALSE, "FreeLibrary(LinkPredHook.dll) succeeded");
+    std::printf("  [10b] FreeLibrary(hHook) ok\n");
 
     mockReset();
+    std::printf("  [10c] mockReset ok\n");
     const ovrTrackingState afterUnload = fnGetTracking(nullptr, baseTime, ovrTrue);
+    std::printf("  [10d] fnGetTracking ok\n");
     mockStats(&stats);
     Check(stats.tracking_calls == 1, "After unload: exactly 1 unhooked call");
     Check(Near(afterUnload.HandPoses[0].TimeInSeconds, baseTime), "After unload: HandPoses[0] unshifted");
 
     FreeLibrary(hMock);
+    std::printf("  [10e] FreeLibrary(hMock) ok\n");
     if (hShutdown) {
         CloseHandle(hShutdown);
     }
