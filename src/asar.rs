@@ -340,7 +340,41 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
     }
   }
 
-  window._s = async function (fps, headsetId, resWidth) {
+  function isWatcherAlive() {
+    try {
+      var pidPath = path.join(oculusDir, "unlinked_watch.pid");
+      if (!fs.existsSync(pidPath)) return false;
+      var pid = parseInt(String(fs.readFileSync(pidPath, "utf8")).trim(), 10);
+      if (!Number.isFinite(pid) || pid <= 0) return false;
+      process.kill(pid, 0);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function restartLinkDetached(cfg) {
+    var exe = resolveUnlinkedExe(cfg);
+    if (!exe) {
+      logHook("restartLinkDetached skipped: UnLinked.exe path not registered");
+      return false;
+    }
+    try {
+      var child = cp.spawn(exe, ["--restart-link-service"], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      if (child && typeof child.unref === "function") child.unref();
+      logHook("spawned detached --restart-link-service via " + exe);
+      return true;
+    } catch (e) {
+      logHook("restartLinkDetached error: " + (e && e.message ? e.message : e));
+      return false;
+    }
+  }
+
+  window._s = async function (fps, headsetId, resWidth, skipAutoRestart) {
     try {
       var hz = Math.round(Number(fps));
       if (!Number.isFinite(hz) || hz < MIN_HZ || hz > MAX_HZ) {
@@ -393,6 +427,12 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       writeConfig(cfg);
       syncHeadsetAdb(cfg, hz);
       updateCustomBoxStatus();
+
+      // Preset radio save in Meta Horizon Link triggers set_fps_settings, which restarts OVRServer_x64.exe.
+      // If the Keep Active watcher isn't running, OVRServer restarts without ovr_timing_hook.dll and hits -6100.
+      if (fam === "quest3" && hz > 120 && resWidth !== undefined && !skipAutoRestart && !isWatcherAlive()) {
+        restartLinkDetached(cfg);
+      }
     } catch (e) {
       logHook("_s error: " + (e && e.message ? e.message : e));
     }
@@ -539,13 +579,11 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       btn.type = "button";
       btn.textContent = "Apply";
       btn.style.cssText =
-        "height:28px;padding:0 12px;box-sizing:border-box;cursor:pointer;" +
-        "border-radius:" + (refBtnCs ? refBtnCs.borderRadius : "4px") + ";" +
-        "border:" + (refBtnCs && refBtnCs.borderWidth !== "0px" ? refBtnCs.border : "1px solid rgba(255,255,255,0.22)") + ";" +
-        "background:" + (refBtnCs ? refBtnCs.backgroundColor : "rgba(255,255,255,0.14)") + ";" +
-        "color:" + (refBtnCs ? refBtnCs.color : "#fff") + ";" +
-        "font-family:" + (refBtnCs ? refBtnCs.fontFamily : "inherit") + ";" +
-        "font-size:13px;font-weight:500;line-height:26px;";
+        "height:28px;padding:0 14px;box-sizing:border-box;cursor:pointer;" +
+        "border-radius:5.33px;border:0;" +
+        "background:rgba(255,255,255,0.2);color:#ffffff;" +
+        "font-family:" + (refCs ? refCs.fontFamily : "'Segoe UI',sans-serif") + ";" +
+        "font-size:13px;font-weight:600;line-height:28px;transition:background-color 150ms;";
 
       input.addEventListener("input", updateCustomBoxStatus);
       input.addEventListener("keydown", function (ev) {
@@ -565,16 +603,32 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
             return;
           }
           btn.disabled = true;
-          await window._s(hz, lastQ3Id);
+          btn.textContent = "...";
+          await window._s(hz, lastQ3Id, undefined, true);
           updateQ3HzWarning(hz);
-          btn.textContent = "✓";
-          setTimeout(function () {
-            try { btn.textContent = "Apply"; } catch (e) {}
-          }, 1400);
+          var restarted = runUnlinkedCli(readConfig(), ["--restart-link-service"], function (err) {
+            btn.disabled = false;
+            if (err) {
+              input.style.borderColor = "#ff6b6b";
+              btn.textContent = "Apply";
+            } else {
+              btn.textContent = "✓";
+              setTimeout(function () {
+                try { btn.textContent = "Apply"; } catch (e) {}
+              }, 1600);
+            }
+          });
+          if (!restarted) {
+            btn.disabled = false;
+            btn.textContent = "✓";
+            setTimeout(function () {
+              try { btn.textContent = "Apply"; } catch (e) {}
+            }, 1400);
+          }
         } catch (err) {
-          input.style.borderColor = "#ff6b6b";
-        } finally {
           btn.disabled = false;
+          btn.textContent = "Apply";
+          input.style.borderColor = "#ff6b6b";
         }
       });
 
@@ -690,23 +744,31 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
     try {
       if (!customBox || !customBox.parentNode) return;
       var cfg = readConfig();
-      var fontFam = refCs ? refCs.fontFamily : "inherit";
-      var txtCol = refCs ? refCs.color : "rgba(255,255,255,0.88)";
-      var mutedCol = "rgba(255,255,255,0.56)";
-      var lineCol = "rgba(255,255,255,0.12)";
-      var metaBlue = "#2b6de8";
-      var btnRad = refBtnCs ? refBtnCs.borderRadius : "4px";
-      var btnBg = refBtnCs ? refBtnCs.backgroundColor : "rgba(255,255,255,0.14)";
-      var btnBdr = refBtnCs && refBtnCs.borderWidth !== "0px" ? refBtnCs.border : "1px solid rgba(255,255,255,0.22)";
+      var fontFam = refCs ? refCs.fontFamily : "'Segoe UI','San Francisco',-apple-system,BlinkMacSystemFont,'Arial',sans-serif";
+      var txtCol = "#ffffff";
+      var mutedCol = "rgba(255,255,255,0.6)";
+      var lineCol = "rgba(255,255,255,0.1)";
+      var metaBlue = "#3D76F7";       // sampled directly from Meta Link radio/slider fill
+      var metaPrimary = "#005bb7";    // exact .button primary color from app.asar
+      var metaToggleOn = "#00A6FF";   // sampled directly from real Quest 3 drawer toggle switch
+      var metaSecBg = "rgba(255,255,255,0.2)"; // exact .button--secondary from app.asar
+      var btnRad = "5.33px";          // exact .button border-radius from app.asar
+      var btnBg = metaSecBg;
+      var btnBdr = "0";
+      var chevronDownSvg = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" style="margin-left:5px;vertical-align:-1px;"><path d="M2.5 4.5L6 8L9.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      var chevronRightSvg = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" style="margin-left:5px;vertical-align:-1px;"><path d="M4.5 2.5L8 6L4.5 9.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
       if (!document.getElementById("q3-adv-style")) {
         var advSt = document.createElement("style");
         advSt.id = "q3-adv-style";
         advSt.textContent =
-          "#q3-adv-box input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:2px;border-radius:1px;background:rgba(255,255,255,0.22);outline:none;cursor:pointer;margin:6px 0;}" +
-          "#q3-adv-box input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:12px;height:12px;border-radius:50%;background:#ffffff;border:none;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,0.45);}" +
-          "#q3-adv-box button:hover{filter:brightness(1.12);}" +
-          "#q3-adv-box button:active{filter:brightness(0.95);}";
+          "#q3-adv-box input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:2px;border-radius:1px;background:rgba(255,255,255,0.2);outline:none;cursor:pointer;margin:8px 0;}" +
+          "#q3-adv-box input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:12px;height:12px;border-radius:50%;background:#ffffff;border:0;cursor:pointer;}" +
+          "#q3-adv-box button:hover{filter:brightness(1.14);}" +
+          "#q3-adv-box button:active{filter:brightness(0.92);}" +
+          "#q3-hz-warn button:hover{filter:brightness(1.14);}" +
+          "#q3-adv-box .q3-toggle{position:relative;display:inline-flex;align-items:center;width:40px;height:22px;border-radius:999px;border:0;padding:2px;box-sizing:border-box;cursor:pointer;transition:background-color 150ms ease;}" +
+          "#q3-adv-box .q3-toggle-knob{width:18px;height:18px;border-radius:50%;background:#ffffff;transition:transform 150ms ease;pointer-events:none;}";
         document.head.appendChild(advSt);
       }
 
@@ -714,10 +776,10 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         var warn = document.createElement("div");
         warn.id = "q3-hz-warn";
         warn.style.cssText =
-          "display:none;align-items:center;justify-content:space-between;gap:10px;" +
-          "margin:0 " + mr + " 12px " + ml + ";padding:7px 10px;border-radius:" + btnRad + ";" +
-          "background:rgba(255,255,255,0.05);border:1px solid rgba(223,162,89,0.55);" +
-          "font-family:" + fontFam + ";font-size:12px;line-height:1.3;color:" + txtCol + ";";
+          "display:none;align-items:center;justify-content:space-between;gap:12px;" +
+          "margin:0 " + mr + " 14px " + ml + ";padding:8px 12px;border-radius:" + btnRad + ";" +
+          "background:rgba(230,16,16,0.12);border:1px solid rgba(230,16,16,0.38);" +
+          "font-family:" + fontFam + ";font-size:12.5px;line-height:1.35;color:#ff8080;";
 
         var warnText = document.createElement("span");
         warnText.id = "q3-hz-warn-text";
@@ -727,8 +789,8 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         dropBtn.type = "button";
         dropBtn.textContent = "165 Hz";
         dropBtn.style.cssText =
-          "flex-shrink:0;height:26px;padding:0 11px;border-radius:" + btnRad + ";border:none;cursor:pointer;" +
-          "background:" + metaBlue + ";color:#ffffff;font-family:" + fontFam + ";font-size:12px;font-weight:500;";
+          "flex-shrink:0;height:28px;padding:0 14px;border-radius:" + btnRad + ";border:0;cursor:pointer;" +
+          "background:" + metaPrimary + ";color:#ffffff;font-family:" + fontFam + ";font-size:12.5px;font-weight:600;transition:background-color 150ms;";
         dropBtn.addEventListener("click", async function (ev) {
           ev.preventDefault();
           ev.stopPropagation();
@@ -737,8 +799,18 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
             inp.value = "165";
             updateCustomBoxStatus();
           }
-          await window._s(165, lastQ3Id);
+          dropBtn.disabled = true;
+          dropBtn.textContent = "...";
+          await window._s(165, lastQ3Id, undefined, true);
           updateQ3HzWarning(165);
+          var restarted = runUnlinkedCli(readConfig(), ["--restart-link-service"], function () {
+            dropBtn.disabled = false;
+            dropBtn.textContent = "165 Hz";
+          });
+          if (!restarted) {
+            dropBtn.disabled = false;
+            dropBtn.textContent = "165 Hz";
+          }
         });
 
         warn.appendChild(warnText);
@@ -785,11 +857,11 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       var toggleBtn = document.createElement("button");
       toggleBtn.id = "q3-adv-toggle";
       toggleBtn.type = "button";
-      toggleBtn.textContent = "Show >";
+      toggleBtn.innerHTML = "Show" + chevronRightSvg;
       toggleBtn.style.cssText =
-        "height:28px;padding:0 12px;cursor:pointer;border-radius:" + btnRad + ";" +
+        "display:inline-flex;align-items:center;height:28px;padding:0 12px;cursor:pointer;border-radius:" + btnRad + ";" +
         "border:" + btnBdr + ";background:" + btnBg + ";color:" + txtCol + ";" +
-        "font-family:" + fontFam + ";font-size:13px;font-weight:500;";
+        "font-family:" + fontFam + ";font-size:13px;font-weight:600;transition:background-color 150ms;";
 
       hdr.appendChild(advLbl);
       hdr.appendChild(toggleBtn);
@@ -798,9 +870,9 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       var panel = document.createElement("div");
       panel.id = "q3-adv-panel";
       panel.style.cssText =
-        "display:none;margin-top:8px;padding:12px 0 4px 0;background:transparent;" +
+        "display:none;margin-top:10px;padding:14px 0 8px 0;background:transparent;" +
         "border-top:1px solid " + lineCol + ";border-bottom:1px solid " + lineCol + ";" +
-        "font-size:13px;line-height:1.35;";
+        "font-size:14px;line-height:1.35;";
 
       var curEncRaw = readRegDword(regKey, "EncodeWidth");
       var curEnc = curEncRaw === null ? 3664 : (curEncRaw === 0 ? null : curEncRaw);
@@ -821,11 +893,11 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         var v = Number(el.value || mn);
         var pct = mx > mn ? ((v - mn) / (mx - mn)) * 100 : 0;
         el.style.background =
-          "linear-gradient(to right, " + metaBlue + " 0%, " + metaBlue + " " + pct + "%, rgba(255,255,255,0.22) " + pct + "%, rgba(255,255,255,0.22) 100%)";
+          "linear-gradient(to right, " + metaBlue + " 0%, " + metaBlue + " " + pct + "%, rgba(255,255,255,0.2) " + pct + "%, rgba(255,255,255,0.2) 100%)";
       }
 
       var statusEl = document.createElement("div");
-      statusEl.style.cssText = "font-size:11.5px;color:" + mutedCol + ";min-height:15px;";
+      statusEl.style.cssText = "font-size:12px;color:" + mutedCol + ";min-height:16px;";
       function setStatus(msg, col) {
         statusEl.textContent = msg;
         statusEl.style.color = col || mutedCol;
@@ -835,8 +907,8 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       restartBtn.type = "button";
       function styleRestartBtn() {
         restartBtn.style.cssText = pendingRestart
-          ? "height:28px;padding:0 12px;border-radius:" + btnRad + ";border:none;cursor:pointer;background:" + metaBlue + ";color:#ffffff;font-family:" + fontFam + ";font-size:12px;font-weight:500;"
-          : "height:28px;padding:0 12px;border-radius:" + btnRad + ";border:" + btnBdr + ";cursor:pointer;background:" + btnBg + ";color:" + txtCol + ";font-family:" + fontFam + ";font-size:12px;font-weight:500;";
+          ? "height:30px;padding:0 16px;border-radius:" + btnRad + ";border:0;cursor:pointer;background:" + metaPrimary + ";color:#ffffff;font-family:" + fontFam + ";font-size:12.5px;font-weight:600;transition:background-color 150ms;"
+          : "height:30px;padding:0 16px;border-radius:" + btnRad + ";border:0;cursor:pointer;background:" + btnBg + ";color:" + txtCol + ";font-family:" + fontFam + ";font-size:12.5px;font-weight:600;transition:background-color 150ms;";
         restartBtn.textContent = pendingRestart ? "Restart Link *" : "Restart Link";
       }
       styleRestartBtn();
@@ -844,16 +916,16 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       function makeChipRow(items, getActive, onPick) {
         var row = document.createElement("div");
         row.style.cssText =
-          "display:flex;gap:3px;padding:2px;border-radius:" + btnRad + ";" +
-          "background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);";
+          "display:flex;gap:3px;padding:3px;border-radius:" + btnRad + ";" +
+          "background:rgba(255,255,255,0.08);border:0;";
         var btns = [];
         function refresh() {
           var act = getActive();
           for (var k = 0; k < btns.length; k++) {
             var isSel = btns[k].val === act;
             btns[k].el.style.background = isSel ? metaBlue : "transparent";
-            btns[k].el.style.color = isSel ? "#ffffff" : txtCol;
-            btns[k].el.style.fontWeight = isSel ? "500" : "400";
+            btns[k].el.style.color = isSel ? "#ffffff" : mutedCol;
+            btns[k].el.style.fontWeight = isSel ? "600" : "400";
           }
         }
         items.forEach(function (it) {
@@ -861,7 +933,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
           b.type = "button";
           b.textContent = it.label;
           b.style.cssText =
-            "flex:1;height:26px;border:none;border-radius:3px;cursor:pointer;font-family:" + fontFam + ";font-size:12px;";
+            "flex:1;height:28px;border:0;border-radius:3.5px;cursor:pointer;font-family:" + fontFam + ";font-size:12.5px;transition:background-color 150ms,color 150ms;";
           b.addEventListener("click", function (ev) {
             ev.preventDefault();
             ev.stopPropagation();
@@ -877,21 +949,21 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
 
       // 1. Encode Width
       var encHdr = document.createElement("div");
-      encHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;";
+      encHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;";
       var encTitle = document.createElement("span");
       encTitle.textContent = "Encode Width";
-      encTitle.style.cssText = "font-size:13px;font-weight:400;color:" + txtCol + ";";
+      encTitle.style.cssText = "font-size:14px;font-weight:400;color:" + txtCol + ";";
       var encMeta = document.createElement("span");
-      encMeta.style.cssText = "font-size:11.5px;color:" + mutedCol + ";";
+      encMeta.style.cssText = "font-size:12.5px;color:" + mutedCol + ";";
       encHdr.appendChild(encTitle);
       encHdr.appendChild(encMeta);
       panel.appendChild(encHdr);
 
       function updateEncHint() {
         if (curEnc === null) encMeta.textContent = "Default";
-        else if (curEnc <= 3200) encMeta.textContent = "Recommended for >144 Hz";
+        else if (curEnc <= 3200) encMeta.textContent = "Recommended >144 Hz";
         else if (curEnc <= 3700) encMeta.textContent = "Balanced";
-        else encMeta.textContent = "Heavy above 120 Hz";
+        else encMeta.textContent = "Heavy >120 Hz";
       }
 
       var encChips = makeChipRow(
@@ -910,7 +982,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
           styleRestartBtn();
           var argVal = val === null ? "auto" : String(val);
           var okCli = runUnlinkedCli(readConfig(), ["--set-encode-width", argVal], function (err, out) {
-            setStatus(err ? ("Error: " + (out || err.message)) : "Saved. Restart Link to apply.", err ? "#ff6b6b" : txtCol);
+            setStatus(err ? ("Error: " + (out || err.message)) : "Saved. Restart Link to apply.", err ? "#ff8080" : txtCol);
           });
           if (!okCli) {
             try {
@@ -928,12 +1000,12 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
 
       // 2. Bitrate (100-300 Mbps, H.264 + 5 slices locked)
       var bpsHdr = document.createElement("div");
-      bpsHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin:14px 0 6px 0;";
+      bpsHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin:16px 0 8px 0;";
       var bpsTitle = document.createElement("span");
       bpsTitle.textContent = "Bitrate";
-      bpsTitle.style.cssText = "font-size:13px;font-weight:400;color:" + txtCol + ";";
+      bpsTitle.style.cssText = "font-size:14px;font-weight:400;color:" + txtCol + ";";
       var bpsValEl = document.createElement("span");
-      bpsValEl.style.cssText = "font-size:12px;color:" + mutedCol + ";";
+      bpsValEl.style.cssText = "font-size:12.5px;color:" + mutedCol + ";";
       bpsHdr.appendChild(bpsTitle);
       bpsHdr.appendChild(bpsValEl);
       panel.appendChild(bpsHdr);
@@ -948,7 +1020,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       bpsSlider.max = "300";
       bpsSlider.step = "10";
       bpsSlider.value = String(curBps);
-      bpsSlider.style.cssText = "margin:8px 0 2px 0;";
+      bpsSlider.style.cssText = "margin:10px 0 2px 0;";
 
       function applyBitrate(val) {
         curBps = Math.max(100, Math.min(300, Math.round(Number(val))));
@@ -956,7 +1028,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         paintRangeTrack(bpsSlider);
         updateBpsHint();
         var okCli = runUnlinkedCli(readConfig(), ["--set-bitrate", String(curBps)], function (err, out) {
-          setStatus(err ? ("Error: " + (out || err.message)) : "Bitrate saved.", err ? "#ff6b6b" : txtCol);
+          setStatus(err ? ("Error: " + (out || err.message)) : "Bitrate saved.", err ? "#ff8080" : txtCol);
         });
         if (!okCli) {
           try {
@@ -994,48 +1066,58 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       panel.appendChild(bpsChips.row);
       panel.appendChild(bpsSlider);
 
-      // 3. Async Spacewarp (ASW)
+      // 3. Async Spacewarp (ASW) — native Meta Horizon Link pill Toggle Switch
       var aswRow = document.createElement("div");
       aswRow.style.cssText =
-        "display:flex;align-items:center;justify-content:space-between;gap:10px;" +
-        "margin-top:12px;padding:10px 0;border-top:1px solid " + lineCol + ";border-bottom:1px solid " + lineCol + ";";
+        "display:flex;align-items:center;justify-content:space-between;gap:12px;" +
+        "margin-top:14px;padding:12px 0;border-top:1px solid " + lineCol + ";border-bottom:1px solid " + lineCol + ";";
       var aswLbl = document.createElement("span");
       aswLbl.textContent = "Async Spacewarp (ASW)";
-      aswLbl.style.cssText = "font-size:13px;font-weight:400;color:" + txtCol + ";";
-      var aswChips = makeChipRow(
-        [
-          { label: "Off", val: false },
-          { label: "On", val: true },
-        ],
-        function () { return curAswOn; },
-        function (val) {
-          curAswOn = val;
-          setStatus("Updating ASW...", mutedCol);
-          runUnlinkedCli(readConfig(), ["--set-asw", val ? "on" : "off"], function (err, out) {
-            setStatus(err ? ("Error: " + (out || err.message)) : (out || "ASW updated."), err ? "#ff6b6b" : txtCol);
-          });
-        }
-      );
-      aswChips.row.style.width = "128px";
+      aswLbl.style.cssText = "font-size:14px;font-weight:400;color:" + txtCol + ";";
+
+      var aswToggle = document.createElement("button");
+      aswToggle.type = "button";
+      aswToggle.className = "q3-toggle";
+      aswToggle.setAttribute("role", "switch");
+      var aswKnob = document.createElement("span");
+      aswKnob.className = "q3-toggle-knob";
+      aswToggle.appendChild(aswKnob);
+
+      function syncAswToggle() {
+        aswToggle.style.backgroundColor = curAswOn ? metaToggleOn : "rgba(255,255,255,0.28)";
+        aswKnob.style.transform = curAswOn ? "translateX(18px)" : "translateX(0)";
+        aswToggle.setAttribute("aria-checked", curAswOn ? "true" : "false");
+      }
+      syncAswToggle();
+      aswToggle.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        curAswOn = !curAswOn;
+        syncAswToggle();
+        setStatus("Updating ASW...", mutedCol);
+        runUnlinkedCli(readConfig(), ["--set-asw", curAswOn ? "on" : "off"], function (err, out) {
+          setStatus(err ? ("Error: " + (out || err.message)) : (out || "ASW updated."), err ? "#ff8080" : txtCol);
+        });
+      });
       aswRow.appendChild(aswLbl);
-      aswRow.appendChild(aswChips.row);
+      aswRow.appendChild(aswToggle);
       panel.appendChild(aswRow);
 
       // 4. Controller Prediction (LinkPred)
       var predHdr = document.createElement("div");
-      predHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin:12px 0 6px 0;";
+      predHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px 0;";
       var predTitle = document.createElement("span");
       predTitle.textContent = "Controller Prediction";
-      predTitle.style.cssText = "font-size:13px;font-weight:400;color:" + txtCol + ";";
+      predTitle.style.cssText = "font-size:14px;font-weight:400;color:" + txtCol + ";";
       var predLive = document.createElement("span");
       predLive.textContent = "Live";
-      predLive.style.cssText = "font-size:11.5px;color:" + mutedCol + ";";
+      predLive.style.cssText = "font-size:12.5px;color:" + mutedCol + ";";
       predHdr.appendChild(predTitle);
       predHdr.appendChild(predLive);
       panel.appendChild(predHdr);
 
       var customPredRow = document.createElement("div");
-      customPredRow.style.cssText = "display:none;align-items:center;gap:10px;margin-top:8px;";
+      customPredRow.style.cssText = "display:none;align-items:center;gap:10px;margin-top:10px;";
       var predSlider = document.createElement("input");
       predSlider.type = "range";
       predSlider.min = "-25";
@@ -1044,7 +1126,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       predSlider.value = String(curPredOff);
       predSlider.style.cssText = "flex:1;";
       var predValLbl = document.createElement("span");
-      predValLbl.style.cssText = "font-size:12px;min-width:56px;text-align:right;color:" + txtCol + ";";
+      predValLbl.style.cssText = "font-size:12.5px;min-width:56px;text-align:right;color:" + txtCol + ";";
       predValLbl.textContent = (curPredOff >= 0 ? "+" : "") + curPredOff.toFixed(1) + " ms";
       paintRangeTrack(predSlider);
       predSlider.addEventListener("input", function () {
@@ -1055,7 +1137,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       predSlider.addEventListener("change", function () {
         curPredOff = Number(predSlider.value);
         runUnlinkedCli(readConfig(), ["--pred-preset", "custom", "--pred-offset", curPredOff.toFixed(2)], function (err, out) {
-          setStatus(err ? ("Error: " + (out || err.message)) : "Prediction updated.", err ? "#ff6b6b" : txtCol);
+          setStatus(err ? ("Error: " + (out || err.message)) : "Prediction updated.", err ? "#ff8080" : txtCol);
         });
       });
       customPredRow.appendChild(predSlider);
@@ -1082,7 +1164,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
             ? ["--pred-preset", "custom", "--pred-offset", curPredOff.toFixed(2)]
             : ["--pred-preset", val];
           runUnlinkedCli(readConfig(), cliArgs, function (err, out) {
-            setStatus(err ? ("Error: " + (out || err.message)) : "Prediction updated.", err ? "#ff6b6b" : txtCol);
+            setStatus(err ? ("Error: " + (out || err.message)) : "Prediction updated.", err ? "#ff8080" : txtCol);
           });
         }
       );
@@ -1093,21 +1175,21 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       // Footer bar inside Advanced panel: Calibrate + Restart Link
       var foot = document.createElement("div");
       foot.style.cssText =
-        "display:flex;align-items:center;justify-content:space-between;gap:8px;" +
-        "margin-top:12px;padding-top:10px;border-top:1px solid " + lineCol + ";";
+        "display:flex;align-items:center;justify-content:space-between;gap:10px;" +
+        "margin-top:14px;padding-top:12px;border-top:1px solid " + lineCol + ";";
 
       var calBtn = document.createElement("button");
       calBtn.type = "button";
       calBtn.textContent = "Calibrate Hz";
       calBtn.style.cssText =
-        "height:28px;padding:0 12px;border-radius:" + btnRad + ";border:" + btnBdr + ";cursor:pointer;" +
-        "background:" + btnBg + ";color:" + txtCol + ";font-family:" + fontFam + ";font-size:12px;font-weight:500;";
+        "height:30px;padding:0 16px;border-radius:" + btnRad + ";border:0;cursor:pointer;" +
+        "background:" + btnBg + ";color:" + txtCol + ";font-family:" + fontFam + ";font-size:12.5px;font-weight:600;transition:background-color 150ms;";
       calBtn.addEventListener("click", function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
         setStatus("Calibrating...", mutedCol);
         runUnlinkedCli(readConfig(), ["--pred-calibrate"], function (err, out) {
-          setStatus(err ? (out || err.message) : (out || "Calibrated."), err ? "#dfa259" : txtCol);
+          setStatus(err ? (out || err.message) : (out || "Calibrated."), err ? "#ff8080" : txtCol);
         });
       });
 
@@ -1123,13 +1205,13 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
             styleRestartBtn();
             setStatus("Link restarted.", txtCol);
           } else {
-            setStatus("Restart failed: " + (out || err.message), "#ff6b6b");
+            setStatus("Restart failed: " + (out || err.message), "#ff8080");
           }
         });
       });
 
       var footBtns = document.createElement("div");
-      footBtns.style.cssText = "display:flex;align-items:center;gap:8px;";
+      footBtns.style.cssText = "display:flex;align-items:center;gap:10px;";
       footBtns.appendChild(calBtn);
       footBtns.appendChild(restartBtn);
       foot.appendChild(statusEl);
@@ -1141,7 +1223,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         ev.stopPropagation();
         var open = panel.style.display !== "none";
         panel.style.display = open ? "none" : "block";
-        toggleBtn.textContent = open ? "Show >" : "Hide v";
+        toggleBtn.innerHTML = open ? ("Show" + chevronRightSvg) : ("Hide" + chevronDownSvg);
       });
 
       wrap.appendChild(panel);
