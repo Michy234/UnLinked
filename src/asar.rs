@@ -666,55 +666,93 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
     }
   }
 
+  function detectModalFamily(optionsDiv, cfg) {
+    var radios = optionsDiv ? optionsDiv.querySelectorAll('input[type="radio"]') : [];
+    var vals = [];
+    for (var i = 0; i < radios.length; i++) {
+      if (radios[i].id === "q3-custom-hz-radio") continue;
+      var n = Number(radios[i].value);
+      if (Number.isFinite(n) && n > 0) vals.push(n);
+    }
+    if (vals.length > 0) {
+      var has120 = vals.indexOf(120) >= 0;
+      var has104 = vals.indexOf(104) >= 0;
+      var hasQPro = vals.indexOf(100) >= 0 || vals.indexOf(110) >= 0 || vals.indexOf(180) >= 0;
+      var maxV = Math.max.apply(null, vals);
+      if (maxV > 180 || (has120 && !hasQPro)) return "quest3";
+      if (hasQPro) return "questpro";
+      if (has104 || maxV <= 104) return "quest1";
+    }
+    if (cfg && typeof cfg.activeStreamFamily === "string") return cfg.activeStreamFamily.toLowerCase();
+    return (cfg && cfg.headsetFamily) || "quest1";
+  }
+
   function injectCustomHzWidget() {
     try {
       var existing = document.getElementById("q3-custom-hz-box");
+      var existingAdv = document.getElementById("q3-adv-box");
+      var existingWarn = document.getElementById("q3-hz-warn");
       var cfg = readConfig();
-      if (!isHeadsetEnabled(cfg, "quest3")) {
-        if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
-        var wRm = document.getElementById("q3-hz-warn");
-        if (wRm && wRm.parentNode) wRm.parentNode.removeChild(wRm);
-        var aRm = document.getElementById("q3-adv-box");
-        if (aRm && aRm.parentNode) aRm.parentNode.removeChild(aRm);
-        return;
-      }
       var optionsDiv = document.querySelector(".graphics-preferences__modal-refresh-rate-options");
       if (!optionsDiv) return;
+
+      var modalFam = detectModalFamily(optionsDiv, cfg);
+      if (!isHeadsetEnabled(cfg, modalFam)) {
+        if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+        if (existingWarn && existingWarn.parentNode) existingWarn.parentNode.removeChild(existingWarn);
+        if (existingAdv && existingAdv.parentNode) existingAdv.parentNode.removeChild(existingAdv);
+        return;
+      }
+
       attachNativeSaveListener();
-      if (existing) {
-        var curAdv = document.getElementById("q3-adv-box");
+
+      var refLabel =
+        document.querySelector(".graphics-preferences__modal-graphics-performance-slider-label") ||
+        document.querySelector(".graphics-preferences__modal-graphics-performance-label") ||
+        document.querySelector(".graphics-preferences__modal-refresh-rate-label");
+      var refCs = refLabel ? window.getComputedStyle(refLabel) : null;
+      var refBtn = document.querySelector(".graphics-preferences__modal-buttons button");
+      var refBtnCs = refBtn ? window.getComputedStyle(refBtn) : null;
+      var optCs = window.getComputedStyle(optionsDiv);
+      var ml = (optCs && optCs.marginLeft && optCs.marginLeft !== "0px") ? optCs.marginLeft : "16px";
+      var mr = (optCs && optCs.marginRight && optCs.marginRight !== "0px") ? optCs.marginRight : "16px";
+
+      // Ensure stream profile matches this headset when modal opens
+      if (swapStreamProfileForFamily(cfg, modalFam)) {
+        cfg = readConfig();
+      }
+
+      // Quest 1 / Quest Pro: NO Custom Hz row and NO >165 Hz warning — ONLY the per-headset Advanced submenu!
+      if (modalFam !== "quest3") {
+        if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+        if (existingWarn && existingWarn.parentNode) existingWarn.parentNode.removeChild(existingWarn);
+        if (existingAdv && existingAdv.dataset && existingAdv.dataset.fam !== modalFam && existingAdv.parentNode) {
+          existingAdv.parentNode.removeChild(existingAdv);
+          existingAdv = null;
+        }
         if (cfg.uiMode === "app") {
-          if (curAdv && curAdv.parentNode) curAdv.parentNode.removeChild(curAdv);
-        } else if (!curAdv) {
-          var rl =
-            document.querySelector(".graphics-preferences__modal-graphics-performance-slider-label") ||
-            document.querySelector(".graphics-preferences__modal-graphics-performance-label") ||
-            document.querySelector(".graphics-preferences__modal-refresh-rate-label");
-          var rb = document.querySelector(".graphics-preferences__modal-buttons button");
-          var oc = window.getComputedStyle(optionsDiv);
-          var mlE = (oc && oc.marginLeft && oc.marginLeft !== "0px") ? oc.marginLeft : "16px";
-          var mrE = (oc && oc.marginRight && oc.marginRight !== "0px") ? oc.marginRight : "16px";
-          injectQuest3WarningAndAdvanced(
-            optionsDiv,
-            existing,
-            rl ? window.getComputedStyle(rl) : null,
-            rb ? window.getComputedStyle(rb) : null,
-            mlE,
-            mrE
-          );
+          if (existingAdv && existingAdv.parentNode) existingAdv.parentNode.removeChild(existingAdv);
+          return;
+        }
+        if (!existingAdv) {
+          injectQuest3WarningAndAdvanced(optionsDiv, optionsDiv, refCs, refBtnCs, ml, mr, modalFam);
         }
         return;
       }
 
-      var has120Plus = false;
-      var radios = optionsDiv.querySelectorAll('input[type="radio"]');
-      for (var i = 0; i < radios.length; i++) {
-        if (Number(radios[i].value) >= 120) {
-          has120Plus = true;
-          break;
-        }
+      // Quest 3: Custom Hz inline radio + >165 Hz warning + Advanced submenu
+      if (existingAdv && existingAdv.dataset && existingAdv.dataset.fam !== "quest3" && existingAdv.parentNode) {
+        existingAdv.parentNode.removeChild(existingAdv);
+        existingAdv = null;
       }
-      if (!has120Plus) return;
+      if (existing) {
+        if (cfg.uiMode === "app") {
+          if (existingAdv && existingAdv.parentNode) existingAdv.parentNode.removeChild(existingAdv);
+        } else if (!existingAdv) {
+          injectQuest3WarningAndAdvanced(optionsDiv, existing, refCs, refBtnCs, ml, mr, "quest3");
+        }
+        return;
+      }
 
       if (!document.getElementById("q3-custom-hz-style")) {
         var st = document.createElement("style");
@@ -725,15 +763,6 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
           "#q3-custom-hz-input:focus{border-color:#3D76F7!important;}";
         document.head.appendChild(st);
       }
-
-      var refLabel =
-        document.querySelector(".graphics-preferences__modal-graphics-performance-slider-label") ||
-        document.querySelector(".graphics-preferences__modal-graphics-performance-label") ||
-        document.querySelector(".graphics-preferences__modal-refresh-rate-label");
-      var refCs = refLabel ? window.getComputedStyle(refLabel) : null;
-
-      var refBtn = document.querySelector(".graphics-preferences__modal-buttons button");
-      var refBtnCs = refBtn ? window.getComputedStyle(refBtn) : null;
 
       // Measure native radio label styling to align inline Custom Hz radio identically
       var nativeRadioLabel = optionsDiv.querySelector("label");
@@ -746,10 +775,6 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         DEFAULT_Q3_RATES.indexOf(cfgRead.customHz) === -1 &&
         [72, 80, 90, 120].indexOf(cfgRead.customHz) === -1;
       var initialHz = (typeof cfgRead.customHz === "number" ? cfgRead.customHz : (typeof regHz === "number" && regHz > 120 ? regHz : ""));
-
-      var optCs = window.getComputedStyle(optionsDiv);
-      var ml = (optCs && optCs.marginLeft && optCs.marginLeft !== "0px") ? optCs.marginLeft : "16px";
-      var mr = (optCs && optCs.marginRight && optCs.marginRight !== "0px") ? optCs.marginRight : "16px";
 
       // Inline native radio row: (o) [ 180 ] Hz  — matches Marco's sketch & Meta's radio list
       var box = document.createElement("label");
@@ -867,7 +892,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       optionsDiv.appendChild(box);
       syncCustomRadioVisual();
       updateCustomBoxStatus();
-      injectQuest3WarningAndAdvanced(optionsDiv, optionsDiv, refCs, refBtnCs, ml, mr);
+      injectQuest3WarningAndAdvanced(optionsDiv, optionsDiv, refCs, refBtnCs, ml, mr, "quest3");
       attachNativeSaveListener();
       logHook("injected inline native radio Custom Hz row");
     } catch (e) {
@@ -953,9 +978,45 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
     } catch (e) {}
   }
 
-  function injectQuest3WarningAndAdvanced(optionsDiv, customBox, refCs, refBtnCs, ml, mr) {
+  function writeFamilyStreamKeys(fam, updates) {
+    try {
+      var cfg = readConfig();
+      if (!cfg.streamMap || typeof cfg.streamMap !== "object") cfg.streamMap = {};
+      var cur = cfg.streamMap[fam] && typeof cfg.streamMap[fam] === "object"
+        ? Object.assign({}, cfg.streamMap[fam])
+        : {};
+      Object.keys(updates).forEach(function (k) {
+        var val = updates[k];
+        if (val === null || val === undefined) {
+          delete cur[k];
+          try {
+            cp.execFileSync(regExe, ["delete", regKey, "/v", k, "/f"], { windowsHide: true, timeout: 1500 });
+          } catch (e) {}
+        } else {
+          var n = Math.round(Number(val));
+          cur[k] = n;
+          try {
+            cp.execFileSync(regExe, ["add", regKey, "/v", k, "/t", "REG_DWORD", "/d", String(n), "/f"], { windowsHide: true, timeout: 1500 });
+          } catch (e) {}
+        }
+      });
+      if (Object.keys(cur).length > 0) cfg.streamMap[fam] = cur;
+      else delete cfg.streamMap[fam];
+      cfg.activeStreamFamily = fam;
+      writeConfig(cfg);
+      return true;
+    } catch (e) {
+      logHook("writeFamilyStreamKeys error: " + (e && e.message ? e.message : e));
+      return false;
+    }
+  }
+
+  function injectQuest3WarningAndAdvanced(optionsDiv, customBox, refCs, refBtnCs, ml, mr, modalFam) {
     try {
       if (!customBox || !customBox.parentNode) return;
+      var fam = (modalFam === "quest1" || modalFam === "questpro" || modalFam === "quest3") ? modalFam : "quest3";
+      var isQ3 = fam === "quest3";
+      var isQ1 = fam === "quest1";
       var cfg = readConfig();
       var fontFam = refCs ? refCs.fontFamily : "'Segoe UI','San Francisco',-apple-system,BlinkMacSystemFont,'Arial',sans-serif";
       var txtCol = "#ffffff";
@@ -985,7 +1046,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         document.head.appendChild(advSt);
       }
 
-      if (!document.getElementById("q3-hz-warn")) {
+      if (isQ3 && !document.getElementById("q3-hz-warn")) {
         var warn = document.createElement("div");
         warn.id = "q3-hz-warn";
         warn.style.cssText =
@@ -1057,8 +1118,9 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
 
       var wrap = document.createElement("div");
       wrap.id = "q3-adv-box";
+      wrap.dataset.fam = fam;
       wrap.style.cssText =
-        "margin:0 " + mr + " 14px " + ml + ";padding:0;background:transparent;border:none;" +
+        "margin:" + (isQ3 ? "0" : "10px") + " " + mr + " 14px " + ml + ";padding:0;background:transparent;border:none;" +
         "font-family:" + fontFam + ";color:" + txtCol + ";";
 
       var hdr = document.createElement("div");
@@ -1092,18 +1154,30 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         "border-top:1px solid " + lineCol + ";border-bottom:1px solid " + lineCol + ";" +
         "font-size:14px;line-height:1.35;";
 
-      var curEncRaw = readRegDword(regKey, "EncodeWidth");
-      var curEnc = curEncRaw === null ? 3664 : (curEncRaw === 0 ? null : curEncRaw);
-      var curBps = readRegDword(regKey, "BitrateMbps");
-      if (!curBps || curBps < 100) curBps = 200;
-      if (curBps > 300) curBps = 300;
+      // Read strictly from this headset's own profile in streamMap
+      var famProf = (cfg.streamMap && cfg.streamMap[fam] && typeof cfg.streamMap[fam] === "object")
+        ? cfg.streamMap[fam]
+        : (cfg.activeStreamFamily === fam ? readRegStreamOverrides() : {});
+
+      var curEncRaw = typeof famProf.EncodeWidth === "number" ? famProf.EncodeWidth : null;
+      var curEnc = isQ3
+        ? (curEncRaw === null ? 3664 : (curEncRaw === 0 ? null : curEncRaw))
+        : (curEncRaw === 0 ? null : curEncRaw);
+      var bpsMin = isQ3 ? 100 : 50;
+      var bpsMax = isQ1 ? 250 : 300;
+      var curBpsRaw = typeof famProf.BitrateMbps === "number" ? famProf.BitrateMbps : null;
+      var curBps = isQ3
+        ? Math.max(bpsMin, Math.min(bpsMax, curBpsRaw || 200))
+        : (curBpsRaw ? Math.max(bpsMin, Math.min(bpsMax, curBpsRaw)) : null);
+      var curHevc = typeof famProf.HEVC === "number" ? famProf.HEVC : null;
+      var curSlices = typeof famProf.NumSlices === "number" ? famProf.NumSlices : null;
+      var curDbr = typeof famProf.DBR === "number" ? famProf.DBR === 1 : null;
       var curAswDis = readRegDword("HKLM\\Software\\Oculus", "AswDisabled");
       var curAswOn = curAswDis === 0;
       var predSt = readPredState();
       var curPred = String(predSt.preset || "off").toLowerCase();
       var curPredOff = Number(predSt.custom_offset_ms || 0);
       if (!Number.isFinite(curPredOff)) curPredOff = 0;
-      var pendingRestart = false;
 
       function paintRangeTrack(el) {
         var mn = Number(el.min || 0);
@@ -1155,9 +1229,80 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         return { row: row, refresh: refresh };
       }
 
-      // 1. Encode Width
+      // Quest 1 / Quest Pro: Codec & Slices controls (per-headset, never locked to Q3's 5-slice H.264)
+      if (!isQ3) {
+        var codecHdr = document.createElement("div");
+        codecHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;";
+        var codecTitle = document.createElement("span");
+        codecTitle.textContent = "Video Codec";
+        codecTitle.style.cssText = "font-size:14px;font-weight:400;color:" + txtCol + ";";
+        var codecMeta = document.createElement("span");
+        codecMeta.style.cssText = "font-size:12.5px;color:" + mutedCol + ";";
+        function updateCodecHint() {
+          codecMeta.textContent = curHevc === null ? "Auto (default)" : (curHevc === 1 ? "HEVC (H.265)" : "H.264 (AVC)");
+        }
+        codecHdr.appendChild(codecTitle);
+        codecHdr.appendChild(codecMeta);
+        panel.appendChild(codecHdr);
+        var codecChips = makeChipRow(
+          [
+            { label: "Auto", val: null },
+            { label: "H.264", val: 0 },
+            { label: "HEVC", val: 1 },
+          ],
+          function () { return curHevc; },
+          function (val) {
+            curHevc = val;
+            updateCodecHint();
+            writeFamilyStreamKeys(fam, { HEVC: val });
+            window.__q3PendingEncodeRestart = true;
+            enableNativeSaveButton();
+            setStatus("Saved. Click Ok / Save & Restart.", mutedCol);
+          }
+        );
+        updateCodecHint();
+        panel.appendChild(codecChips.row);
+
+        var sliceHdr = document.createElement("div");
+        sliceHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px 0;";
+        var sliceTitle = document.createElement("span");
+        sliceTitle.textContent = "Encoding Slices";
+        sliceTitle.style.cssText = "font-size:14px;font-weight:400;color:" + txtCol + ";";
+        var sliceMeta = document.createElement("span");
+        sliceMeta.style.cssText = "font-size:12.5px;color:" + mutedCol + ";";
+        function updateSliceHint() {
+          if (curSlices === null) sliceMeta.textContent = "Auto (default)";
+          else sliceMeta.textContent = curSlices + (curSlices === 1 ? " slice" : " slices");
+        }
+        sliceHdr.appendChild(sliceTitle);
+        sliceHdr.appendChild(sliceMeta);
+        panel.appendChild(sliceHdr);
+        var sliceChips = makeChipRow(
+          [
+            { label: "Auto", val: null },
+            { label: "1", val: 1 },
+            { label: "2", val: 2 },
+            { label: "3", val: 3 },
+            { label: "4", val: 4 },
+            { label: "5", val: 5 },
+          ],
+          function () { return curSlices; },
+          function (val) {
+            curSlices = val;
+            updateSliceHint();
+            writeFamilyStreamKeys(fam, { NumSlices: val });
+            window.__q3PendingEncodeRestart = true;
+            enableNativeSaveButton();
+            setStatus("Saved. Click Ok / Save & Restart.", mutedCol);
+          }
+        );
+        updateSliceHint();
+        panel.appendChild(sliceChips.row);
+      }
+
+      // 1. Encode Width (per-headset presets!)
       var encHdr = document.createElement("div");
-      encHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;";
+      encHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin:" + (isQ3 ? "0" : "14px") + " 0 8px 0;";
       var encTitle = document.createElement("span");
       encTitle.textContent = "Encode Width";
       encTitle.style.cssText = "font-size:14px;font-weight:400;color:" + txtCol + ";";
@@ -1169,49 +1314,49 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
 
       function updateEncHint() {
         if (curEnc === null) encMeta.textContent = "Default";
-        else if (curEnc <= 3200) encMeta.textContent = "Recommended >144 Hz";
+        else if (isQ1) {
+          encMeta.textContent = curEnc <= 2064 ? "Fast (SD835-safe)" : (curEnc <= 2352 ? "Balanced" : "Heavy for Q1");
+        } else if (curEnc <= 3200) encMeta.textContent = "Recommended >144 Hz";
         else if (curEnc <= 3700) encMeta.textContent = "Balanced";
         else encMeta.textContent = "Heavy >120 Hz";
       }
 
+      var encItems = isQ1
+        ? [
+            { label: "Auto", val: null },
+            { label: "1824", val: 1824 },
+            { label: "2064", val: 2064 },
+            { label: "2352", val: 2352 },
+            { label: "2784", val: 2784 },
+          ]
+        : [
+            { label: "Auto", val: null },
+            { label: "2784", val: 2784 },
+            { label: "3104", val: 3104 },
+            { label: "3664", val: 3664 },
+            { label: "4096", val: 4096 },
+          ];
+
       var encChips = makeChipRow(
-        [
-          { label: "Auto", val: null },
-          { label: "2784", val: 2784 },
-          { label: "3104", val: 3104 },
-          { label: "3664", val: 3664 },
-          { label: "4096", val: 4096 },
-        ],
+        encItems,
         function () { return curEnc; },
         function (val) {
           curEnc = val;
           updateEncHint();
           window.__q3PendingEncodeRestart = true;
           enableNativeSaveButton();
-          var argVal = val === null ? "auto" : String(val);
-          var okCli = runUnlinkedCli(readConfig(), ["--set-encode-width", argVal], function (err, out) {
-            setStatus(err ? ("Error: " + (out || err.message)) : "Saved. Click Save & Restart below.", err ? "#ff8080" : mutedCol);
-          });
-          if (!okCli) {
-            try {
-              var regEnc = val === null ? "0" : String(val);
-              cp.execFileSync(regExe, ["add", regKey, "/v", "EncodeWidth", "/t", "REG_DWORD", "/d", regEnc, "/f"], { windowsHide: true, timeout: 1500 });
-              cp.execFileSync(regExe, ["add", regKey, "/v", "NumSlices", "/t", "REG_DWORD", "/d", "5", "/f"], { windowsHide: true, timeout: 1500 });
-              cp.execFileSync(regExe, ["add", regKey, "/v", "HEVC", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
-              var cEnc = readConfig();
-              if (!cEnc.streamMap || typeof cEnc.streamMap !== "object") cEnc.streamMap = {};
-              cEnc.streamMap.quest3 = Object.assign({}, cEnc.streamMap.quest3 || {}, { EncodeWidth: Number(regEnc), NumSlices: 5, HEVC: 0 });
-              cEnc.activeStreamFamily = "quest3";
-              writeConfig(cEnc);
-              setStatus("Saved. Click Save & Restart below.", mutedCol);
-            } catch (e) {}
+          if (isQ3) {
+            writeFamilyStreamKeys("quest3", { EncodeWidth: val === null ? 0 : val, NumSlices: 5, HEVC: 0 });
+          } else {
+            writeFamilyStreamKeys(fam, { EncodeWidth: val });
           }
+          setStatus("Saved. Click Ok / Save & Restart.", mutedCol);
         }
       );
       updateEncHint();
       panel.appendChild(encChips.row);
 
-      // 2. Bitrate (100-300 Mbps, H.264 + 5 slices locked)
+      // 2. Bitrate (per-headset range & chips!)
       var bpsHdr = document.createElement("div");
       bpsHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin:16px 0 8px 0;";
       var bpsTitle = document.createElement("span");
@@ -1224,48 +1369,71 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       panel.appendChild(bpsHdr);
 
       function updateBpsHint() {
-        bpsValEl.textContent = curBps + " Mbps · H.264 5-slice";
+        if (isQ3) bpsValEl.textContent = curBps + " Mbps · H.264 5-slice";
+        else if (curBps === null) bpsValEl.textContent = "Auto (default)";
+        else bpsValEl.textContent = curBps + " Mbps";
       }
 
       var bpsSlider = document.createElement("input");
       bpsSlider.type = "range";
-      bpsSlider.min = "100";
-      bpsSlider.max = "300";
-      bpsSlider.step = "10";
-      bpsSlider.value = String(curBps);
+      bpsSlider.min = String(bpsMin);
+      bpsSlider.max = String(bpsMax);
+      bpsSlider.step = isQ3 ? "10" : "5";
+      bpsSlider.value = String(curBps === null ? (isQ1 ? 100 : 150) : curBps);
       bpsSlider.style.cssText = "margin:10px 0 2px 0;";
 
       function applyBitrate(val) {
-        curBps = Math.max(100, Math.min(300, Math.round(Number(val))));
+        if (val === null) {
+          curBps = null;
+          bpsSlider.value = String(isQ1 ? 100 : 150);
+          paintRangeTrack(bpsSlider);
+          updateBpsHint();
+          writeFamilyStreamKeys(fam, { BitrateMbps: null, DBRMax: null });
+          window.__q3PendingEncodeRestart = true;
+          enableNativeSaveButton();
+          setStatus("Bitrate set to Auto.", txtCol);
+          return;
+        }
+        curBps = Math.max(bpsMin, Math.min(bpsMax, Math.round(Number(val))));
         bpsSlider.value = String(curBps);
         paintRangeTrack(bpsSlider);
         updateBpsHint();
-        var okCli = runUnlinkedCli(readConfig(), ["--set-bitrate", String(curBps)], function (err, out) {
-          setStatus(err ? ("Error: " + (out || err.message)) : "Bitrate saved.", err ? "#ff8080" : txtCol);
-        });
-        if (!okCli) {
-          try {
-            cp.execFileSync(regExe, ["add", regKey, "/v", "BitrateMbps", "/t", "REG_DWORD", "/d", String(curBps), "/f"], { windowsHide: true, timeout: 1500 });
-            cp.execFileSync(regExe, ["add", regKey, "/v", "DBR", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
-            cp.execFileSync(regExe, ["add", regKey, "/v", "HEVC", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
-            cp.execFileSync(regExe, ["add", regKey, "/v", "NumSlices", "/t", "REG_DWORD", "/d", "5", "/f"], { windowsHide: true, timeout: 1500 });
-            var cBps = readConfig();
-            if (!cBps.streamMap || typeof cBps.streamMap !== "object") cBps.streamMap = {};
-            cBps.streamMap.quest3 = Object.assign({}, cBps.streamMap.quest3 || {}, { BitrateMbps: curBps, DBR: 0, HEVC: 0, NumSlices: 5 });
-            cBps.activeStreamFamily = "quest3";
-            writeConfig(cBps);
-            setStatus("Bitrate set to " + curBps + " Mbps.", txtCol);
-          } catch (e) {}
+        if (isQ3) {
+          writeFamilyStreamKeys("quest3", { BitrateMbps: curBps, DBR: 0, DBRMax: 300, HEVC: 0, NumSlices: 5 });
+        } else {
+          writeFamilyStreamKeys(fam, { BitrateMbps: curBps, DBR: curDbr ? 1 : 0, DBRMax: bpsMax });
         }
+        window.__q3PendingEncodeRestart = true;
+        enableNativeSaveButton();
+        setStatus("Bitrate set to " + curBps + " Mbps.", txtCol);
       }
 
+      var bpsItems = isQ3
+        ? [
+            { label: "150", val: 150 },
+            { label: "200", val: 200 },
+            { label: "250", val: 250 },
+            { label: "300", val: 300 },
+          ]
+        : (isQ1
+            ? [
+                { label: "Auto", val: null },
+                { label: "75", val: 75 },
+                { label: "100", val: 100 },
+                { label: "125", val: 125 },
+                { label: "150", val: 150 },
+                { label: "200", val: 200 },
+              ]
+            : [
+                { label: "Auto", val: null },
+                { label: "150", val: 150 },
+                { label: "200", val: 200 },
+                { label: "250", val: 250 },
+                { label: "300", val: 300 },
+              ]);
+
       var bpsChips = makeChipRow(
-        [
-          { label: "150", val: 150 },
-          { label: "200", val: 200 },
-          { label: "250", val: 250 },
-          { label: "300", val: 300 },
-        ],
+        bpsItems,
         function () { return curBps; },
         function (val) { applyBitrate(val); }
       );
@@ -1283,6 +1451,44 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       paintRangeTrack(bpsSlider);
       panel.appendChild(bpsChips.row);
       panel.appendChild(bpsSlider);
+
+      // Quest 1 / Quest Pro: Dynamic Bitrate (DBR) toggle
+      if (!isQ3) {
+        var dbrRow = document.createElement("div");
+        dbrRow.style.cssText =
+          "display:flex;align-items:center;justify-content:space-between;gap:12px;" +
+          "margin-top:14px;padding:12px 0;border-top:1px solid " + lineCol + ";";
+        var dbrLbl = document.createElement("span");
+        dbrLbl.textContent = "Dynamic Bitrate";
+        dbrLbl.style.cssText = "font-size:14px;font-weight:400;color:" + txtCol + ";";
+        var dbrToggle = document.createElement("button");
+        dbrToggle.type = "button";
+        dbrToggle.className = "q3-toggle";
+        dbrToggle.setAttribute("role", "switch");
+        var dbrKnob = document.createElement("span");
+        dbrKnob.className = "q3-toggle-knob";
+        dbrToggle.appendChild(dbrKnob);
+        function syncDbrToggle() {
+          var on = !!curDbr;
+          dbrToggle.style.backgroundColor = on ? metaToggleOn : "rgba(255,255,255,0.28)";
+          dbrKnob.style.transform = on ? "translateX(18px)" : "translateX(0)";
+          dbrToggle.setAttribute("aria-checked", on ? "true" : "false");
+        }
+        syncDbrToggle();
+        dbrToggle.addEventListener("click", function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          curDbr = !curDbr;
+          syncDbrToggle();
+          writeFamilyStreamKeys(fam, { DBR: curDbr ? 1 : 0 });
+          window.__q3PendingEncodeRestart = true;
+          enableNativeSaveButton();
+          setStatus(curDbr ? "Dynamic Bitrate enabled." : "Dynamic Bitrate disabled.", txtCol);
+        });
+        dbrRow.appendChild(dbrLbl);
+        dbrRow.appendChild(dbrToggle);
+        panel.appendChild(dbrRow);
+      }
 
       // 3. Async Spacewarp (ASW) — native Meta Horizon Link pill Toggle Switch
       var aswRow = document.createElement("div");
@@ -1424,9 +1630,9 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       });
 
       wrap.appendChild(panel);
-      var anchor = document.getElementById("q3-hz-warn") || customBox;
+      var anchor = (isQ3 && document.getElementById("q3-hz-warn")) || customBox;
       anchor.parentNode.insertBefore(wrap, anchor.nextSibling);
-      logHook("injected Quest 3 Advanced submenu inside Meta Horizon Link Graphics Preferences");
+      logHook("injected " + fam + " Advanced submenu inside Meta Horizon Link Graphics Preferences");
     } catch (e) {
       logHook("injectQuest3WarningAndAdvanced error: " + (e && e.message ? e.message : e));
     }
@@ -2482,6 +2688,11 @@ mod tests {
         assert!(HOOK_JS_SOURCE.contains("streamMap"));
         assert!(HOOK_JS_SOURCE.contains("activeStreamFamily"));
         assert!(HOOK_JS_SOURCE.contains("swapStreamProfileForFamily"));
+        assert!(HOOK_JS_SOURCE.contains("detectModalFamily"));
+        assert!(HOOK_JS_SOURCE.contains("writeFamilyStreamKeys"));
+        assert!(HOOK_JS_SOURCE.contains("Video Codec"));
+        assert!(HOOK_JS_SOURCE.contains("Encoding Slices"));
+        assert!(HOOK_JS_SOURCE.contains("Dynamic Bitrate"));
         assert!(HOOK_JS_SOURCE.contains("Custom Hz"));
         assert!(HOOK_JS_SOURCE.contains("q3-hz-warn"));
         assert!(HOOK_JS_SOURCE.contains("q3-adv-box"));
