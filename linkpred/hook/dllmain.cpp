@@ -20,10 +20,11 @@ HMODULE               g_hModule = nullptr;
 HANDLE                g_stopEvent = nullptr;
 HANDLE                g_workerThread = nullptr;
 std::atomic<bool>     g_preparedUnload{false};
+std::mutex            g_mhInitMutex;
 std::atomic<bool>     g_mhInitialized{false};
 
 using PFN_LoadLibraryExW = HMODULE(WINAPI*)(LPCWSTR, HANDLE, DWORD);
-PFN_LoadLibraryExW    g_orig_LoadLibraryExW = nullptr;
+std::atomic<PFN_LoadLibraryExW> g_orig_LoadLibraryExW{nullptr};
 void*                 g_loadLibHookTarget = nullptr;
 thread_local bool     g_in_loadlib_hook = false;
 
@@ -79,7 +80,10 @@ bool IsOpenXrLoaderDllName(const wchar_t* path) noexcept {
 }
 
 HMODULE WINAPI Hook_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
-    const auto orig = g_orig_LoadLibraryExW;
+    const auto orig = g_orig_LoadLibraryExW.load(std::memory_order_acquire);
+    if (!orig) {
+        return nullptr;
+    }
     HMODULE mod = orig(lpLibFileName, hFile, dwFlags);
 
     constexpr DWORD kNonExecFlags =
@@ -105,6 +109,7 @@ HMODULE WINAPI Hook_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dw
 }
 
 void InstallLoadLibraryHook() {
+    std::lock_guard<std::mutex> lock(g_mhInitMutex);
     if (g_loadLibHookTarget || !g_mhInitialized.load(std::memory_order_acquire)) {
         return;
     }
@@ -124,7 +129,9 @@ void InstallLoadLibraryHook() {
         target, reinterpret_cast<void*>(&Hook_LoadLibraryExW), &orig);
     if (createStatus == MH_OK || createStatus == MH_ERROR_ALREADY_CREATED) {
         if (orig) {
-            g_orig_LoadLibraryExW = reinterpret_cast<PFN_LoadLibraryExW>(orig);
+            g_orig_LoadLibraryExW.store(
+                reinterpret_cast<PFN_LoadLibraryExW>(orig),
+                std::memory_order_release);
         }
         const MH_STATUS enableStatus = MH_EnableHook(target);
         if (enableStatus == MH_OK || enableStatus == MH_ERROR_ENABLED) {
@@ -134,6 +141,7 @@ void InstallLoadLibraryHook() {
 }
 
 void EnsureMinHookInitialized() {
+    std::lock_guard<std::mutex> lock(g_mhInitMutex);
     if (!g_mhInitialized.load(std::memory_order_acquire)) {
         const MH_STATUS status = MH_Initialize();
         if (status == MH_OK || status == MH_ERROR_ALREADY_INITIALIZED) {
@@ -430,13 +438,15 @@ extern "C" __declspec(dllexport) void __cdecl LinkPred_PrepareUnload() {
         g_workerThread = nullptr;
     }
 
-    if (g_mhInitialized.exchange(false, std::memory_order_acq_rel)) {
-        MH_DisableHook(MH_ALL_HOOKS);
-        MH_Uninitialize();
+    {
+        std::lock_guard<std::mutex> lock(g_mhInitMutex);
+        if (g_mhInitialized.exchange(false, std::memory_order_acq_rel)) {
+            MH_DisableHook(MH_ALL_HOOKS);
+            MH_Uninitialize();
+        }
+        g_orig_LoadLibraryExW.store(nullptr, std::memory_order_release);
+        g_loadLibHookTarget = nullptr;
     }
-
-    g_orig_LoadLibraryExW = nullptr;
-    g_loadLibHookTarget = nullptr;
 
     linkpred::hook::ResetOvrHookState();
     linkpred::hook::ResetXrHookState();

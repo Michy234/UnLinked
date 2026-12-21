@@ -66,8 +66,8 @@ const DOT_WARN: Color32 = Color32::from_rgb(0xe5, 0xb5, 0x67);
 const DOT_ERR: Color32 = Color32::from_rgb(0xe2, 0x6d, 0x76);
 const DOT_IDLE: Color32 = Color32::from_rgb(0x4f, 0x56, 0x63);
 
-const MODE_PICKER_W: f32 = 760.0;
-const MODE_PICKER_H: f32 = 460.0;
+const MODE_PICKER_W: f32 = 700.0;
+const MODE_PICKER_H: f32 = 340.0;
 const PICKER_W: f32 = 800.0;
 const PICKER_H: f32 = 440.0;
 const LEGACY_W: f32 = 500.0;
@@ -76,9 +76,20 @@ const Q3_MINIMAL_W: f32 = 500.0;
 const Q3_MINIMAL_H: f32 = 620.0;
 const Q3_MAIN_W: f32 = 860.0;
 const Q3_MAIN_H: f32 = 520.0;
-const Q3_MAIN_WARN_EXTRA_H: f32 = 85.0;
-const Q3_ADV_W: f32 = 760.0;
-const Q3_ADV_H: f32 = 860.0;
+const Q3_MAIN_WARN_EXTRA_H: f32 = 56.0;
+const Q3_ADV_W: f32 = 740.0;
+const Q3_ADV_H: f32 = 660.0;
+
+// Prominent Install / Uninstall hero button palettes
+const BTN_INSTALL_BG: Color32 = Color32::from_rgb(0x1f, 0x6f, 0xeb);
+const BTN_INSTALL_HOVER: Color32 = Color32::from_rgb(0x2f, 0x7f, 0xf9);
+const BTN_INSTALL_BORDER: Color32 = Color32::from_rgb(0x3d, 0x8b, 0xfd);
+const BTN_INSTALL_INK: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
+
+const BTN_UNINSTALL_BG: Color32 = Color32::from_rgb(0x35, 0x19, 0x1d);
+const BTN_UNINSTALL_HOVER: Color32 = Color32::from_rgb(0x46, 0x20, 0x26);
+const BTN_UNINSTALL_BORDER: Color32 = Color32::from_rgb(0x8f, 0x35, 0x3d);
+const BTN_UNINSTALL_INK: Color32 = Color32::from_rgb(0xff, 0x85, 0x89);
 const MIN_W: f32 = 460.0;
 const MIN_H: f32 = 420.0;
 const DIAG_EXTRA_H: f32 = 220.0;
@@ -160,30 +171,13 @@ const Q3_ENCODE_PRESETS: &[(&str, Option<u32>)] = &[
 struct BitratePreset {
     label: &'static str,
     mbps: u32,
-    specs: &'static str,
 }
 
 const BITRATE_PRESETS: &[BitratePreset] = &[
-    BitratePreset {
-        label: "Low",
-        mbps: 150,
-        specs: "Easiest on Quest 3's XR2 Gen 2 decoder (fastest decode for 165-170 Hz, softer detail) - RTX 3060 / RX 6600+.",
-    },
-    BitratePreset {
-        label: "Balanced",
-        mbps: 200,
-        specs: "Recommended for 144-165 Hz: keeps Quest 3's hardware decoder under 6.06 ms/frame with solid clarity - RTX 3060 Ti / 4060 / RX 6700 XT+.",
-    },
-    BitratePreset {
-        label: "Sharp",
-        mbps: 250,
-        specs: "Crisper motion at 144-165 Hz, harder on Quest 3's decoder chip - pair with 3104-3664 Encode Width to prevent backups. RTX 3070 / 4070 / RX 6800+.",
-    },
-    BitratePreset {
-        label: "Max",
-        mbps: 300,
-        specs: "Quest 3 high-Hz decoder ceiling (400-500 Mbps removed: overwhelms Quest 3's chip & causes ghosting). Best at 120-144 Hz, or 165 Hz at 3104 Encode Width - RTX 4070 SUPER / 4080+.",
-    },
+    BitratePreset { label: "Low", mbps: 150 },
+    BitratePreset { label: "Balanced", mbps: 200 },
+    BitratePreset { label: "Sharp", mbps: 250 },
+    BitratePreset { label: "Max", mbps: 300 },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -762,17 +756,15 @@ impl UnLinkedApp {
         );
         ui.add_space(4.0);
         ui.label(
-            RichText::new(
-                "Pick where Quest 3 settings live. You can switch anytime from the top bar. Meta Quest 1 & Quest Pro always stay minimal.",
-            )
-            .size(11.5)
-            .color(TEXT_MID),
+            RichText::new("You can switch anytime from the top bar.")
+                .size(11.5)
+                .color(TEXT_MID),
         );
-        ui.add_space(16.0);
+        ui.add_space(18.0);
 
         let gap = 14.0;
         let col_w = ((ui.available_width() - gap) / 2.0).max(260.0);
-        let card_h = 264.0;
+        let card_h = 152.0;
         let mut picked: Option<UiControlMode> = None;
 
         ui.horizontal_top(|ui| {
@@ -798,8 +790,8 @@ impl UnLinkedApp {
                                 paint_accent_bar(ui, CH_HZ);
                                 ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new("Meta Horizon Link App")
-                                        .size(14.0)
+                                    RichText::new("Meta Horizon Link")
+                                        .size(14.5)
                                         .strong()
                                         .color(TEXT_HI),
                                 );
@@ -807,28 +799,16 @@ impl UnLinkedApp {
                                     paint_pill_tag(ui, "RECOMMENDED", CH_HZ);
                                 });
                             });
-                            ui.add_space(8.0);
+                            ui.add_space(10.0);
                             ui.label(
-                                RichText::new(
-                                    "Keeps the UnLinked window ultra-minimal and puts Quest 3 controls directly inside Meta Horizon Link.",
-                                )
-                                .size(11.0)
-                                .color(TEXT_MID),
+                                RichText::new("Minimal app. Settings live inside Link.")
+                                    .size(12.0)
+                                    .color(TEXT_MID),
                             );
-                            ui.add_space(10.0);
-                            for line in [
-                                "- Minimal UnLinked app (Install Patch & High-Hz Mode only)",
-                                "- Adds collapsible Quest 3 Advanced submenu inside Meta Horizon Link -> Devices -> Graphics Preferences",
-                                "- Tune Encode Width, H.264 5-slice Bitrate, ASW & Controller Prediction right inside Link",
-                            ] {
-                                ui.label(RichText::new(line).size(10.5).color(TEXT_LO));
-                                ui.add_space(4.0);
-                            }
-                            ui.add_space(10.0);
                             ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                                 if accent_btn(
                                     ui,
-                                    "Use Meta Horizon Link App (Recommended)",
+                                    "Use Meta Horizon Link",
                                     inner_w,
                                     true,
                                     CH_HZ,
@@ -865,32 +845,22 @@ impl UnLinkedApp {
                                 paint_accent_bar(ui, CH_STREAM);
                                 ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new("Inside UnLinked App")
-                                        .size(14.0)
+                                    RichText::new("UnLinked App")
+                                        .size(14.5)
                                         .strong()
                                         .color(TEXT_HI),
                                 );
                             });
-                            ui.add_space(8.0);
+                            ui.add_space(10.0);
                             ui.label(
-                                RichText::new(
-                                    "Control Quest 3 directly from the UnLinked desktop app with a clean main screen and Advanced submenu.",
-                                )
-                                .size(11.0)
-                                .color(TEXT_MID),
+                                RichText::new("All controls live inside this app.")
+                                    .size(12.0)
+                                    .color(TEXT_MID),
                             );
-                            ui.add_space(10.0);
-                            for line in [
-                                "- Clean Quest 3 refresh rate selector right on the main screen",
-                                "- Dedicated Advanced > submenu for Rendering Resolution, Encode Width, Bitrate, ASW & Controller Prediction",
-                                "- Live attached-client readout & one-click timing calibration",
-                            ] {
-                                ui.label(RichText::new(line).size(10.5).color(TEXT_LO));
-                                ui.add_space(4.0);
-                            }
-                            ui.add_space(10.0);
                             ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                                if secondary_btn(ui, "Use UnLinked App UI", inner_w, true, false).clicked() {
+                                if secondary_btn(ui, "Use UnLinked App", inner_w, true, false)
+                                    .clicked()
+                                {
                                     picked = Some(UiControlMode::UnLinkedApp);
                                 }
                             });
@@ -1223,19 +1193,34 @@ impl UnLinkedApp {
         if let BusyKind::Action { ref label } = self.busy {
             secondary_btn(ui, label, full_w, false, true);
         } else if installed {
-            if secondary_btn(ui, "Uninstall Meta Quest 3 Patch", full_w, can_act, false).clicked() {
+            if hero_btn(
+                ui,
+                "Uninstall Meta Quest 3 Patch",
+                full_w,
+                40.0,
+                can_act,
+                BTN_UNINSTALL_BG,
+                BTN_UNINSTALL_HOVER,
+                BTN_UNINSTALL_BORDER,
+                BTN_UNINSTALL_INK,
+            )
+            .clicked()
+            {
                 self.spawn_action(ctx, "Uninstall Patch", "Uninstalling...", move |asar, adb| {
                     remove_patch_for_target(asar, adb, Some(TargetMode::Quest3), true)
                 });
             }
         } else {
-            let btn = accent_btn(
+            let btn = hero_btn(
                 ui,
                 "Install Meta Quest 3 Patch",
                 full_w,
+                40.0,
                 can_act && gate.allowed,
-                CH_HZ,
-                CH_HZ_INK,
+                BTN_INSTALL_BG,
+                BTN_INSTALL_HOVER,
+                BTN_INSTALL_BORDER,
+                BTN_INSTALL_INK,
             );
             let btn = if !gate.allowed && !gate.reason.is_empty() {
                 btn.on_disabled_hover_text(&gate.reason)
@@ -1555,17 +1540,32 @@ impl UnLinkedApp {
                     if let BusyKind::Action { ref label } = self.busy {
                         secondary_btn(ui, label, 152.0, false, true);
                     } else if installed {
-                        if secondary_btn(ui, "Uninstall Patch", 152.0, can_act, false).clicked() {
+                        if hero_btn(
+                            ui,
+                            "Uninstall Patch",
+                            152.0,
+                            32.0,
+                            can_act,
+                            BTN_UNINSTALL_BG,
+                            BTN_UNINSTALL_HOVER,
+                            BTN_UNINSTALL_BORDER,
+                            BTN_UNINSTALL_INK,
+                        )
+                        .clicked()
+                        {
                             do_uninstall = true;
                         }
                     } else {
-                        let btn = accent_btn(
+                        let btn = hero_btn(
                             ui,
                             "Install Patch",
                             152.0,
+                            32.0,
                             can_act && gate.allowed,
-                            CH_HZ,
-                            CH_HZ_INK,
+                            BTN_INSTALL_BG,
+                            BTN_INSTALL_HOVER,
+                            BTN_INSTALL_BORDER,
+                            BTN_INSTALL_INK,
                         );
                         let btn = if !gate.allowed && !gate.reason.is_empty() {
                             btn.on_disabled_hover_text(&gate.reason)
@@ -1802,19 +1802,39 @@ impl UnLinkedApp {
         let installed = self.status.as_ref().is_some_and(|s| s.is_mode_installed(mode));
         let gate = evaluate_install_gate_for_mode(self.status.as_ref().map(|s| &s.adb), Some(mode));
         let can_act = !self.is_busy();
-        let tint = if mode == TargetMode::QuestPro { CH_STREAM } else { CH_PRED };
-        let tint_ink = if mode == TargetMode::QuestPro { CH_STREAM_INK } else { CH_PRED_INK };
 
         if let BusyKind::Action { ref label } = self.busy {
             secondary_btn(ui, label, full_w, false, true);
         } else if installed {
-            if secondary_btn(ui, &format!("Uninstall {} Patch", mode.display_name()), full_w, can_act, false).clicked() {
+            if hero_btn(
+                ui,
+                &format!("Uninstall {} Patch", mode.display_name()),
+                full_w,
+                40.0,
+                can_act,
+                BTN_UNINSTALL_BG,
+                BTN_UNINSTALL_HOVER,
+                BTN_UNINSTALL_BORDER,
+                BTN_UNINSTALL_INK,
+            )
+            .clicked()
+            {
                 self.spawn_action(ctx, "Uninstall Patch", "Uninstalling...", move |asar, adb| {
                     remove_patch_for_target(asar, adb, Some(mode), true)
                 });
             }
         } else {
-            let btn = accent_btn(ui, &format!("Install {} Patch", mode.display_name()), full_w, can_act && gate.allowed, tint, tint_ink);
+            let btn = hero_btn(
+                ui,
+                &format!("Install {} Patch", mode.display_name()),
+                full_w,
+                40.0,
+                can_act && gate.allowed,
+                BTN_INSTALL_BG,
+                BTN_INSTALL_HOVER,
+                BTN_INSTALL_BORDER,
+                BTN_INSTALL_INK,
+            );
             let btn = if !gate.allowed && !gate.reason.is_empty() {
                 btn.on_disabled_hover_text(&gate.reason)
             } else {
@@ -2130,12 +2150,12 @@ impl UnLinkedApp {
                 let is_severe = self.pred_active_hz > Q3_MAX_GHOST_FREE_HZ;
                 let warn_msg = if is_severe {
                     format!(
-                        "Warning ({} Hz > 165 Hz - May Stutter or Ghost): Each frame only has {:.2} ms. Even when your PC holds locked FPS, Quest 3's mobile XR2 Gen 2 hardware video decoder might not be able to keep up in time - which may cause encoder backups, repeated TimeWarp frames (ghosting), or stuttering. Switching back down to 165 Hz is generally smoother.",
+                        "{} Hz ({:.2} ms/frame): decoder may stutter or ghost above ~170 Hz.",
                         self.pred_active_hz, budget_ms
                     )
                 } else {
                     format!(
-                        "Caution ({} Hz > 165 Hz - Near Quest 3 Decoder Limit): Near ~170 Hz ({:.2} ms/frame), Quest 3's XR2 Gen 2 decoder might struggle to stay within budget and may cause stuttering or frame doubling. Pair with 3104 Encode Width + 150-200 Mbps, or switch back down to 165 Hz.",
+                        "{} Hz ({:.2} ms/frame): near Quest 3 decoder limit.",
                         self.pred_active_hz, budget_ms
                     )
                 };
@@ -2234,11 +2254,11 @@ impl UnLinkedApp {
             if self.pending_service_restart {
                 ui.add_space(4.0);
                 let pending_txt = if self.forced_slices_upgraded {
-                    "Upgraded Link to forced 5-slice H.264 encoding (required for smooth >120 Hz). Click 'Restart Link to Apply *' above so changes take effect."
+                    "5-slice H.264 enabled. Restart Link to apply."
                 } else {
-                    "Resolution / Encode Width changes require clicking 'Restart Link to Apply *' above (safely keeps High-Hz Mode active)."
+                    "Restart Link to apply changes."
                 };
-                ui.label(RichText::new(pending_txt).size(10.0).color(ACCENT_AMBER));
+                ui.label(RichText::new(pending_txt).size(10.5).color(ACCENT_AMBER));
             }
 
             ui.add_space(6.0);
@@ -2334,21 +2354,15 @@ impl UnLinkedApp {
                 }
             });
 
-            // Quest 3 chip-aware Rendering Resolution recommendation
-            let res_hint = if self.app_width_auto {
-                "Recommended: Native 4128 (1.0x) matches Quest 3's physical panel. Rendered on your PC GPU - drop to 3104 if your GPU struggles to lock 165 FPS."
-            } else if self.app_width <= 3200 {
-                "Light on PC GPU (~0.75x native) - easy to lock 165 Hz on mid-range GPUs; softer than Native 4128."
-            } else if self.app_width <= 4224 {
-                "Recommended: Native 4128 (1.0x) matches Quest 3's panel sharpness on your PC GPU without adding Quest 3 decode load (set Encode Width below for the headset chip)."
-            } else {
-                "Supersampling above 4128x2208 heavily taxes your PC GPU at 144-165 Hz. Quest 3's chip still bottlenecks on Encode Width, so Native 4128 + 3104-3664 Encode Width is smoother."
+            ui.add_space(8.0);
+            // Encode Width row
+            let (enc_tag, enc_col) = match self.encode_width_opt {
+                None => ("Default", TEXT_LO),
+                Some(w) if w <= 2800 => ("Fastest", TEXT_LO),
+                Some(w) if w <= 3200 => ("Recommended >144 Hz", CH_STREAM),
+                Some(w) if w <= 3700 => ("Balanced", TEXT_LO),
+                Some(_) => ("Heavy >120 Hz", ACCENT_AMBER),
             };
-            ui.add_space(2.0);
-            ui.label(RichText::new(res_hint).size(9.9).color(TEXT_LO));
-
-            ui.add_space(6.0);
-            // Encode Width row (directly controls Quest 3 Snapdragon XR2 Gen 2 decode load)
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Encode Width").size(11.2).strong().color(TEXT_HI));
                 ui.add_space(6.0);
@@ -2372,46 +2386,17 @@ impl UnLinkedApp {
                         });
                     });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("Controls Quest 3 decode load")
-                            .size(10.0)
-                            .color(TEXT_LO),
-                    );
+                    ui.label(RichText::new(enc_tag).size(10.0).color(enc_col));
                 });
             });
 
-            let (enc_hint, enc_col) = match self.encode_width_opt {
-                None => (
-                    "Caution: Auto often picks 4096x2240, pushing Quest 3's XR2 Gen 2 decoder over 6.06 ms at 165 Hz. Recommended: 3104 (165-170 Hz) or 3664 (144-165 Hz).",
-                    ACCENT_AMBER,
-                ),
-                Some(w) if w <= 2800 => (
-                    "Fastest decode on Quest 3's chip (~3.5-4.2 ms) - maximum headroom for 165-170 Hz with minimal backups, slightly softer stream.",
-                    TEXT_LO,
-                ),
-                Some(w) if w <= 3200 => (
-                    "Recommended for 165-170 Hz: ~43% fewer pixels than 4096 so Quest 3's XR2 Gen 2 decoder easily stays under 6.06 ms with near-zero ghosting.",
-                    CH_STREAM,
-                ),
-                Some(w) if w <= 3700 => (
-                    "Sweet spot for 144-165 Hz: crisp image (~5.4 ms Quest 3 decode at 200 Mbps). Drop to 3104 if you run >200 Mbps or notice any backups.",
-                    TEXT_LO,
-                ),
-                Some(_) => (
-                    "Warning: 4096 pushes Quest 3's XR2 Gen 2 decoder to ~6.2 ms+ p50 - best kept for 90-120 Hz. Exceeds the 165 Hz budget and causes backups/ghosting.",
-                    ACCENT_AMBER,
-                ),
-            };
-            ui.add_space(2.0);
-            ui.label(RichText::new(enc_hint).size(9.9).color(enc_col));
-
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             paint_hairline(ui);
-            ui.add_space(7.0);
+            ui.add_space(9.0);
 
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Bitrate & Quest 3 Decoder Limits")
+                    RichText::new("Bitrate")
                         .size(11.5)
                         .strong()
                         .color(TEXT_HI),
@@ -2425,29 +2410,20 @@ impl UnLinkedApp {
                     );
                 });
             });
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(
-                    "Forced to H.264 + 5-slice encoding so PC encode, USB, and Quest 3's XR2 Gen 2 decoder run in parallel (cuts pipeline lag drastically vs 1 slice). Higher Hz gives Quest 3's mobile decoder far less time per frame: too little bitrate looks muddier across more frames, while >300 Mbps overloads the headset decoder and causes backups/ghosting.",
-                )
-                .size(10.0)
-                .color(TEXT_MID),
-            );
 
             if self.hevc_was_on || self.bitrate_was_over_cap {
                 ui.add_space(3.0);
                 let warn = if self.bitrate_was_over_cap {
-                    "Registry bitrate was above 300 Mbps (400-500 Mbps overwhelms Quest 3's decoder above 120 Hz) - pick a preset below to cap at 150-300 Mbps."
+                    "Bitrate was above 300 Mbps. Pick a preset below."
                 } else {
-                    "HEVC was enabled in Link registry - forced back to H.264 + 5 slices (click Restart Link to Apply)."
+                    "HEVC switched back to H.264. Restart Link to apply."
                 };
                 ui.label(RichText::new(warn).size(10.0).color(ACCENT_AMBER));
             }
 
             ui.add_space(6.0);
 
-            // Quest 3 Decoder-Aware Bitrate Presets (150 / 200 / 250 / 300 Mbps)
-            let mut active_spec_hint = "Custom bitrate (100-300 Mbps) - Quest 3's XR2 Gen 2 mobile decoder has a strict per-frame decode ceiling; higher Mbps increases decode time and backup risk above 144 Hz.";
+            // Bitrate Presets (150 / 200 / 250 / 300 Mbps)
             egui::Frame::new()
                 .fill(BG_TRACK)
                 .stroke(Stroke::new(1.0_f32, HAIRLINE))
@@ -2462,9 +2438,6 @@ impl UnLinkedApp {
                             / BITRATE_PRESETS.len() as f32;
                         for p in BITRATE_PRESETS {
                             let is_sel = self.bitrate_mbps == p.mbps;
-                            if is_sel {
-                                active_spec_hint = p.specs;
-                            }
                             let label = format!("{} - {} Mbps", p.label, p.mbps);
                             if segmented_chip(ui, &label, seg_w, is_sel, true, CH_STREAM, CH_STREAM_INK).clicked() {
                                 self.bitrate_mbps = p.mbps;
@@ -2474,10 +2447,7 @@ impl UnLinkedApp {
                     });
                 });
 
-            ui.add_space(3.0);
-            ui.label(RichText::new(active_spec_hint).size(10.0).color(TEXT_LO));
-
-            ui.add_space(5.0);
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Bitrate").size(11.2).color(TEXT_MID));
                 ui.spacing_mut().slider_width = (inner_w - 235.0).max(180.0);
@@ -2499,25 +2469,18 @@ impl UnLinkedApp {
                 }
             });
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             paint_hairline(ui);
-            ui.add_space(7.0);
+            ui.add_space(9.0);
 
             // Async Spacewarp (ASW) On / Off
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Async Spacewarp (ASW)")
-                            .size(12.0)
-                            .strong()
-                            .color(TEXT_HI),
-                    );
-                    ui.label(
-                        RichText::new("Creates filler frames if FPS drops. Turn Off to avoid warping in fast rhythm games.")
-                            .size(10.2)
-                            .color(TEXT_LO),
-                    );
-                });
+                ui.label(
+                    RichText::new("Async Spacewarp (ASW)")
+                        .size(12.0)
+                        .strong()
+                        .color(TEXT_HI),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     egui::Frame::new()
                         .fill(BG_TRACK)
@@ -2632,14 +2595,7 @@ impl UnLinkedApp {
             };
             section_header(ui, CH_PRED, "Controller Prediction", &badge_txt, badge_col);
 
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new("Allows changing controller prediction independently of your refresh rate - kind of like native SteamVR headsets and ALVR do - while head tracking and display refresh stay native. Updates live (~0.5 s).")
-                    .size(11.0)
-                    .color(TEXT_MID),
-            );
-
-            ui.add_space(10.0);
+            ui.add_space(8.0);
 
             let presets = [
                 PredPreset::Off,
@@ -2686,20 +2642,15 @@ impl UnLinkedApp {
                     });
                 });
 
-            ui.add_space(5.0);
-            let preset_desc = match self.pred_cfg.preset {
-                PredPreset::Off => "Uses Meta Link's untouched built-in controller prediction.".to_string(),
-                PredPreset::Custom => "Manually shift controller timing forward (+) or backward (-) in milliseconds.".to_string(),
-                p => {
-                    let cal_note = if eff.calibrated_pair {
-                        "calibrated on your headset"
-                    } else {
-                        "estimated - calibrate in Link Home for exact timing"
-                    };
-                    format!("Matches {} feel while displaying at {} Hz ({}).", p.label(), self.pred_active_hz, cal_note)
-                }
-            };
-            ui.label(RichText::new(preset_desc).size(10.5).color(TEXT_LO));
+            if self.pred_cfg.preset != PredPreset::Off && self.pred_cfg.preset != PredPreset::Custom {
+                ui.add_space(5.0);
+                let cal_note = if eff.calibrated_pair {
+                    "Calibrated"
+                } else {
+                    "Estimated - calibrate in Link Home"
+                };
+                ui.label(RichText::new(cal_note).size(10.0).color(TEXT_LO));
+            }
 
             ui.add_space(8.0);
             if self.pred_cfg.preset == PredPreset::Custom {
@@ -2757,12 +2708,6 @@ impl UnLinkedApp {
                         }
                     });
                 });
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new("Fine-tuning is generally not necessary - presets already use your calibrated timing.")
-                        .size(10.0)
-                        .color(TEXT_LO),
-                );
             }
 
             if let Some((ok, ref msg)) = self.pred_note {
@@ -3311,6 +3256,54 @@ fn segmented_chip(
     let g = ui
         .painter()
         .layout_no_wrap(label.to_string(), FontId::proportional(11.0), ink);
+    ui.painter().galley(
+        Pos2::new(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5),
+        g,
+        ink,
+    );
+    resp
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hero_btn(
+    ui: &mut egui::Ui,
+    label: &str,
+    width: f32,
+    height: f32,
+    enabled: bool,
+    fill_col: Color32,
+    hover_col: Color32,
+    border_col: Color32,
+    ink_col: Color32,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(width, height),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    let hovered = enabled && resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let fill = if !enabled {
+        BG_TRACK
+    } else if hovered {
+        hover_col
+    } else {
+        fill_col
+    };
+    let border = if !enabled { HAIRLINE } else { border_col };
+    let ink = if enabled { ink_col } else { TEXT_LO };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(8),
+        fill,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+    let font_size = if height >= 38.0 { 13.0 } else { 12.0 };
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), FontId::proportional(font_size), ink);
     ui.painter().galley(
         Pos2::new(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5),
         g,

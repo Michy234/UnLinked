@@ -85,6 +85,8 @@ void TestConfigParsing() {
 } // namespace
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::printf("===================================================\n");
     std::printf("  LinkPred Automated Verification Suite\n");
     std::printf("===================================================\n");

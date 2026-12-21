@@ -676,15 +676,11 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       }
       var budget = (1000.0 / n).toFixed(2);
       if (n > 170) {
-        warn.style.borderColor = "rgba(226,109,118,0.65)";
-        warnText.textContent =
-          "Warning (" + n + " Hz > 165 Hz - May Stutter or Ghost): Only " + budget +
-          " ms/frame. Quest 3's XR2 Gen 2 decoder might not be able to keep up above ~170 Hz, which may cause backups, stuttering, or ghosting. Switching back down to 165 Hz is generally smoother.";
+        warn.style.borderColor = "rgba(226,109,118,0.55)";
+        warnText.textContent = n + " Hz (" + budget + " ms/frame): may stutter or ghost above ~170 Hz.";
       } else {
-        warn.style.borderColor = "rgba(223,162,89,0.65)";
-        warnText.textContent =
-          "Caution (" + n + " Hz > 165 Hz - Near Quest 3 Decoder Limit): Only " + budget +
-          " ms/frame. Quest 3's XR2 Gen 2 decoder might struggle near ~170 Hz and may cause stuttering or ghosting. Pair with 3104 Encode Width & 150-200 Mbps, or drop to 165 Hz.";
+        warn.style.borderColor = "rgba(223,162,89,0.55)";
+        warnText.textContent = n + " Hz (" + budget + " ms/frame): near decoder limit.";
       }
       warn.style.display = "flex";
     } catch (e) {}
@@ -696,18 +692,32 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       var cfg = readConfig();
       var fontFam = refCs ? refCs.fontFamily : "inherit";
       var txtCol = refCs ? refCs.color : "rgba(255,255,255,0.88)";
+      var mutedCol = "rgba(255,255,255,0.56)";
+      var lineCol = "rgba(255,255,255,0.12)";
+      var metaBlue = "#2b6de8";
       var btnRad = refBtnCs ? refBtnCs.borderRadius : "4px";
       var btnBg = refBtnCs ? refBtnCs.backgroundColor : "rgba(255,255,255,0.14)";
       var btnBdr = refBtnCs && refBtnCs.borderWidth !== "0px" ? refBtnCs.border : "1px solid rgba(255,255,255,0.22)";
+
+      if (!document.getElementById("q3-adv-style")) {
+        var advSt = document.createElement("style");
+        advSt.id = "q3-adv-style";
+        advSt.textContent =
+          "#q3-adv-box input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:2px;border-radius:1px;background:rgba(255,255,255,0.22);outline:none;cursor:pointer;margin:6px 0;}" +
+          "#q3-adv-box input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:12px;height:12px;border-radius:50%;background:#ffffff;border:none;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,0.45);}" +
+          "#q3-adv-box button:hover{filter:brightness(1.12);}" +
+          "#q3-adv-box button:active{filter:brightness(0.95);}";
+        document.head.appendChild(advSt);
+      }
 
       if (!document.getElementById("q3-hz-warn")) {
         var warn = document.createElement("div");
         warn.id = "q3-hz-warn";
         warn.style.cssText =
           "display:none;align-items:center;justify-content:space-between;gap:10px;" +
-          "margin:0 " + mr + " 12px " + ml + ";padding:8px 10px;border-radius:6px;" +
-          "background:rgba(36,27,18,0.92);border:1px solid rgba(223,162,89,0.65);" +
-          "font-family:" + fontFam + ";font-size:11.5px;line-height:1.35;color:#f0c48a;";
+          "margin:0 " + mr + " 12px " + ml + ";padding:7px 10px;border-radius:" + btnRad + ";" +
+          "background:rgba(255,255,255,0.05);border:1px solid rgba(223,162,89,0.55);" +
+          "font-family:" + fontFam + ";font-size:12px;line-height:1.3;color:" + txtCol + ";";
 
         var warnText = document.createElement("span");
         warnText.id = "q3-hz-warn-text";
@@ -717,8 +727,8 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         dropBtn.type = "button";
         dropBtn.textContent = "165 Hz";
         dropBtn.style.cssText =
-          "flex-shrink:0;height:26px;padding:0 10px;border-radius:4px;border:none;cursor:pointer;" +
-          "background:#58b2f0;color:#08131c;font-family:" + fontFam + ";font-size:12px;font-weight:600;";
+          "flex-shrink:0;height:26px;padding:0 11px;border-radius:" + btnRad + ";border:none;cursor:pointer;" +
+          "background:" + metaBlue + ";color:#ffffff;font-family:" + fontFam + ";font-size:12px;font-weight:500;";
         dropBtn.addEventListener("click", async function (ev) {
           ev.preventDefault();
           ev.stopPropagation();
@@ -758,28 +768,19 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       var wrap = document.createElement("div");
       wrap.id = "q3-adv-box";
       wrap.style.cssText =
-        "margin:0 " + mr + " 14px " + ml + ";font-family:" + fontFam + ";color:" + txtCol + ";";
+        "margin:0 " + mr + " 14px " + ml + ";padding:0;background:transparent;border:none;" +
+        "font-family:" + fontFam + ";color:" + txtCol + ";";
 
       var hdr = document.createElement("div");
       hdr.style.cssText =
         "display:flex;align-items:center;justify-content:space-between;padding:4px 0;";
 
-      var hdrLeft = document.createElement("div");
-      hdrLeft.style.cssText = "display:flex;align-items:center;gap:8px;";
-
       var advLbl = document.createElement("span");
       advLbl.textContent = "Advanced";
       advLbl.style.cssText =
-        "font-size:" + (refCs ? refCs.fontSize : "14px") + ";font-weight:500;color:" + txtCol + ";";
-
-      var slicePill = document.createElement("span");
-      slicePill.textContent = "H.264 | 5 Slices";
-      slicePill.style.cssText =
-        "font-size:10px;font-weight:600;padding:2px 7px;border-radius:99px;" +
-        "background:rgba(60,196,155,0.14);border:1px solid rgba(60,196,155,0.45);color:#3cc49b;";
-
-      hdrLeft.appendChild(advLbl);
-      hdrLeft.appendChild(slicePill);
+        "font-size:" + (refCs ? refCs.fontSize : "14px") + ";" +
+        "font-weight:" + (refCs ? refCs.fontWeight : "400") + ";" +
+        "color:" + txtCol + ";";
 
       var toggleBtn = document.createElement("button");
       toggleBtn.id = "q3-adv-toggle";
@@ -788,18 +789,18 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       toggleBtn.style.cssText =
         "height:28px;padding:0 12px;cursor:pointer;border-radius:" + btnRad + ";" +
         "border:" + btnBdr + ";background:" + btnBg + ";color:" + txtCol + ";" +
-        "font-family:" + fontFam + ";font-size:12.5px;font-weight:500;";
+        "font-family:" + fontFam + ";font-size:13px;font-weight:500;";
 
-      hdr.appendChild(hdrLeft);
+      hdr.appendChild(advLbl);
       hdr.appendChild(toggleBtn);
       wrap.appendChild(hdr);
 
       var panel = document.createElement("div");
       panel.id = "q3-adv-panel";
       panel.style.cssText =
-        "display:none;margin-top:8px;padding:12px;border-radius:8px;" +
-        "background:rgba(16,18,24,0.92);border:1px solid rgba(255,255,255,0.12);" +
-        "font-size:12px;line-height:1.35;";
+        "display:none;margin-top:8px;padding:12px 0 4px 0;background:transparent;" +
+        "border-top:1px solid " + lineCol + ";border-bottom:1px solid " + lineCol + ";" +
+        "font-size:13px;line-height:1.35;";
 
       var curEncRaw = readRegDword(regKey, "EncodeWidth");
       var curEnc = curEncRaw === null ? 3664 : (curEncRaw === 0 ? null : curEncRaw);
@@ -814,36 +815,45 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       if (!Number.isFinite(curPredOff)) curPredOff = 0;
       var pendingRestart = false;
 
+      function paintRangeTrack(el) {
+        var mn = Number(el.min || 0);
+        var mx = Number(el.max || 100);
+        var v = Number(el.value || mn);
+        var pct = mx > mn ? ((v - mn) / (mx - mn)) * 100 : 0;
+        el.style.background =
+          "linear-gradient(to right, " + metaBlue + " 0%, " + metaBlue + " " + pct + "%, rgba(255,255,255,0.22) " + pct + "%, rgba(255,255,255,0.22) 100%)";
+      }
+
       var statusEl = document.createElement("div");
-      statusEl.style.cssText = "font-size:11px;color:#9aa2b2;min-height:15px;";
+      statusEl.style.cssText = "font-size:11.5px;color:" + mutedCol + ";min-height:15px;";
       function setStatus(msg, col) {
         statusEl.textContent = msg;
-        statusEl.style.color = col || "#9aa2b2";
+        statusEl.style.color = col || mutedCol;
       }
 
       var restartBtn = document.createElement("button");
       restartBtn.type = "button";
-      restartBtn.textContent = "Restart Link Service";
       function styleRestartBtn() {
         restartBtn.style.cssText = pendingRestart
-          ? "height:27px;padding:0 11px;border-radius:5px;border:none;cursor:pointer;background:#dfa259;color:#0c0d10;font-family:" + fontFam + ";font-size:11.5px;font-weight:600;"
-          : "height:27px;padding:0 11px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);cursor:pointer;background:rgba(255,255,255,0.08);color:" + txtCol + ";font-family:" + fontFam + ";font-size:11.5px;font-weight:500;";
-        restartBtn.textContent = pendingRestart ? "Restart Link to Apply *" : "Restart Link Service";
+          ? "height:28px;padding:0 12px;border-radius:" + btnRad + ";border:none;cursor:pointer;background:" + metaBlue + ";color:#ffffff;font-family:" + fontFam + ";font-size:12px;font-weight:500;"
+          : "height:28px;padding:0 12px;border-radius:" + btnRad + ";border:" + btnBdr + ";cursor:pointer;background:" + btnBg + ";color:" + txtCol + ";font-family:" + fontFam + ";font-size:12px;font-weight:500;";
+        restartBtn.textContent = pendingRestart ? "Restart Link *" : "Restart Link";
       }
       styleRestartBtn();
 
-      function makeChipRow(items, getActive, onPick, activeBg, activeInk) {
+      function makeChipRow(items, getActive, onPick) {
         var row = document.createElement("div");
         row.style.cssText =
-          "display:flex;gap:4px;padding:3px;border-radius:6px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.09);";
+          "display:flex;gap:3px;padding:2px;border-radius:" + btnRad + ";" +
+          "background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);";
         var btns = [];
         function refresh() {
           var act = getActive();
           for (var k = 0; k < btns.length; k++) {
             var isSel = btns[k].val === act;
-            btns[k].el.style.background = isSel ? activeBg : "transparent";
-            btns[k].el.style.color = isSel ? activeInk : "rgba(255,255,255,0.78)";
-            btns[k].el.style.fontWeight = isSel ? "600" : "400";
+            btns[k].el.style.background = isSel ? metaBlue : "transparent";
+            btns[k].el.style.color = isSel ? "#ffffff" : txtCol;
+            btns[k].el.style.fontWeight = isSel ? "500" : "400";
           }
         }
         items.forEach(function (it) {
@@ -851,7 +861,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
           b.type = "button";
           b.textContent = it.label;
           b.style.cssText =
-            "flex:1;height:25px;border:none;border-radius:4px;cursor:pointer;font-family:" + fontFam + ";font-size:11.5px;";
+            "flex:1;height:26px;border:none;border-radius:3px;cursor:pointer;font-family:" + fontFam + ";font-size:12px;";
           b.addEventListener("click", function (ev) {
             ev.preventDefault();
             ev.stopPropagation();
@@ -865,38 +875,23 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         return { row: row, refresh: refresh };
       }
 
-      // 1. Resolution tip (Meta's own Rendering Resolution slider is right above in Graphics Preferences)
-      var resTip = document.createElement("div");
-      resTip.style.cssText = "font-size:11px;color:#8e97a8;margin-bottom:10px;";
-      resTip.textContent =
-        "Resolution tip: ~1.0x (4128x2208) matches Quest 3's panel on your PC GPU. Set Encode Width & Bitrate below for Quest 3's XR2 Gen 2 video decoder.";
-      panel.appendChild(resTip);
-
-      // 2. Encode Width
+      // 1. Encode Width
       var encHdr = document.createElement("div");
-      encHdr.style.cssText = "display:flex;justify-content:space-between;margin-bottom:4px;font-weight:600;font-size:12px;";
-      encHdr.innerHTML = '<span>Encode Width</span><span style="font-weight:400;font-size:11px;color:#8e97a8;">Controls Quest 3 decode load</span>';
+      encHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;";
+      var encTitle = document.createElement("span");
+      encTitle.textContent = "Encode Width";
+      encTitle.style.cssText = "font-size:13px;font-weight:400;color:" + txtCol + ";";
+      var encMeta = document.createElement("span");
+      encMeta.style.cssText = "font-size:11.5px;color:" + mutedCol + ";";
+      encHdr.appendChild(encTitle);
+      encHdr.appendChild(encMeta);
       panel.appendChild(encHdr);
 
-      var encHint = document.createElement("div");
-      encHint.style.cssText = "font-size:10.8px;margin:4px 0 10px 0;";
       function updateEncHint() {
-        if (curEnc === null) {
-          encHint.style.color = "#dfa259";
-          encHint.textContent = "Caution: Auto often picks 4096x2240 (exceeds 6.06 ms at 165 Hz). Pick 3104 (165-170 Hz) or 3664 (144-165 Hz).";
-        } else if (curEnc <= 2800) {
-          encHint.style.color = "#9aa2b2";
-          encHint.textContent = "Fastest decode on Quest 3's XR2 Gen 2 chip (~3.5-4.2 ms) - best headroom for 165-170 Hz.";
-        } else if (curEnc <= 3200) {
-          encHint.style.color = "#3cc49b";
-          encHint.textContent = "Recommended for 165-170 Hz: ~43% fewer pixels than 4096 so Quest 3 stays comfortably under 6.06 ms.";
-        } else if (curEnc <= 3700) {
-          encHint.style.color = "#9aa2b2";
-          encHint.textContent = "Sweet spot for 144-165 Hz (~5.4 ms Quest 3 decode at 200 Mbps). Use 3104 if running >200 Mbps.";
-        } else {
-          encHint.style.color = "#dfa259";
-          encHint.textContent = "Heavy on Quest 3's decoder (~6.2 ms+ p50) - best kept for 90-120 Hz; causes backups at 165 Hz.";
-        }
+        if (curEnc === null) encMeta.textContent = "Default";
+        else if (curEnc <= 3200) encMeta.textContent = "Recommended for >144 Hz";
+        else if (curEnc <= 3700) encMeta.textContent = "Balanced";
+        else encMeta.textContent = "Heavy above 120 Hz";
       }
 
       var encChips = makeChipRow(
@@ -915,7 +910,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
           styleRestartBtn();
           var argVal = val === null ? "auto" : String(val);
           var okCli = runUnlinkedCli(readConfig(), ["--set-encode-width", argVal], function (err, out) {
-            setStatus(err ? ("Error: " + (out || err.message)) : (out || "Encode Width saved - Restart Link to apply."), err ? "#e26d76" : "#3dd68c");
+            setStatus(err ? ("Error: " + (out || err.message)) : "Saved. Restart Link to apply.", err ? "#ff6b6b" : txtCol);
           });
           if (!okCli) {
             try {
@@ -923,38 +918,28 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
               cp.execFileSync(regExe, ["add", regKey, "/v", "EncodeWidth", "/t", "REG_DWORD", "/d", regEnc, "/f"], { windowsHide: true, timeout: 1500 });
               cp.execFileSync(regExe, ["add", regKey, "/v", "NumSlices", "/t", "REG_DWORD", "/d", "5", "/f"], { windowsHide: true, timeout: 1500 });
               cp.execFileSync(regExe, ["add", regKey, "/v", "HEVC", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
-              setStatus("Encode Width saved (5-slice H.264 locked). Restart Link Service to apply.", "#3dd68c");
+              setStatus("Saved. Restart Link to apply.", txtCol);
             } catch (e) {}
           }
-        },
-        "#3cc49b",
-        "#061712"
+        }
       );
-      panel.appendChild(encChips.row);
       updateEncHint();
-      panel.appendChild(encHint);
+      panel.appendChild(encChips.row);
 
-      // 3. Bitrate (100-300 Mbps, H.264 + 5 slices locked)
+      // 2. Bitrate (100-300 Mbps, H.264 + 5 slices locked)
       var bpsHdr = document.createElement("div");
-      bpsHdr.style.cssText = "display:flex;justify-content:space-between;margin-bottom:4px;font-weight:600;font-size:12px;";
-      var bpsValEl = document.createElement("span");
-      bpsValEl.style.cssText = "color:#3cc49b;";
-      bpsValEl.textContent = curBps + " Mbps (max 300)";
+      bpsHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin:14px 0 6px 0;";
       var bpsTitle = document.createElement("span");
-      bpsTitle.textContent = "Bitrate & Quest 3 Decoder Limits";
+      bpsTitle.textContent = "Bitrate";
+      bpsTitle.style.cssText = "font-size:13px;font-weight:400;color:" + txtCol + ";";
+      var bpsValEl = document.createElement("span");
+      bpsValEl.style.cssText = "font-size:12px;color:" + mutedCol + ";";
       bpsHdr.appendChild(bpsTitle);
       bpsHdr.appendChild(bpsValEl);
       panel.appendChild(bpsHdr);
 
-      var bpsHint = document.createElement("div");
-      bpsHint.style.cssText = "font-size:10.8px;color:#9aa2b2;margin:4px 0 6px 0;";
       function updateBpsHint() {
-        bpsValEl.textContent = curBps + " Mbps (max 300)";
-        if (curBps === 150) bpsHint.textContent = "Easiest on Quest 3's XR2 Gen 2 decoder (fastest decode for 165-170 Hz, softer detail) - RTX 3060 / RX 6600+.";
-        else if (curBps === 200) bpsHint.textContent = "Recommended for 144-165 Hz: keeps Quest 3's decoder under 6.06 ms/frame with solid clarity - RTX 3060 Ti / 4060+.";
-        else if (curBps === 250) bpsHint.textContent = "Crisper motion at 144-165 Hz, harder on Quest 3's decoder - pair with 3104-3664 Encode Width. RTX 3070 / 4070+.";
-        else if (curBps === 300) bpsHint.textContent = "Quest 3 high-Hz decoder ceiling (400-500 Mbps removed: causes backups/ghosting). Best at 120-144 Hz or 165 Hz @ 3104.";
-        else bpsHint.textContent = "Custom H.264 5-slice bitrate (100-300 Mbps) - higher Mbps raises Quest 3 XR2 Gen 2 decode time above 144 Hz.";
+        bpsValEl.textContent = curBps + " Mbps · H.264 5-slice";
       }
 
       var bpsSlider = document.createElement("input");
@@ -963,14 +948,15 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       bpsSlider.max = "300";
       bpsSlider.step = "10";
       bpsSlider.value = String(curBps);
-      bpsSlider.style.cssText = "width:100%;accent-color:#3cc49b;margin:2px 0 10px 0;";
+      bpsSlider.style.cssText = "margin:8px 0 2px 0;";
 
       function applyBitrate(val) {
         curBps = Math.max(100, Math.min(300, Math.round(Number(val))));
         bpsSlider.value = String(curBps);
+        paintRangeTrack(bpsSlider);
         updateBpsHint();
         var okCli = runUnlinkedCli(readConfig(), ["--set-bitrate", String(curBps)], function (err, out) {
-          setStatus(err ? ("Error: " + (out || err.message)) : (out || "Bitrate saved."), err ? "#e26d76" : "#3dd68c");
+          setStatus(err ? ("Error: " + (out || err.message)) : "Bitrate saved.", err ? "#ff6b6b" : txtCol);
         });
         if (!okCli) {
           try {
@@ -978,25 +964,24 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
             cp.execFileSync(regExe, ["add", regKey, "/v", "DBR", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
             cp.execFileSync(regExe, ["add", regKey, "/v", "HEVC", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
             cp.execFileSync(regExe, ["add", regKey, "/v", "NumSlices", "/t", "REG_DWORD", "/d", "5", "/f"], { windowsHide: true, timeout: 1500 });
-            setStatus("H.264 5-slice bitrate set to " + curBps + " Mbps.", "#3dd68c");
+            setStatus("Bitrate set to " + curBps + " Mbps.", txtCol);
           } catch (e) {}
         }
       }
 
       var bpsChips = makeChipRow(
         [
-          { label: "Low 150", val: 150 },
-          { label: "Balanced 200", val: 200 },
-          { label: "Sharp 250", val: 250 },
-          { label: "Max 300", val: 300 },
+          { label: "150", val: 150 },
+          { label: "200", val: 200 },
+          { label: "250", val: 250 },
+          { label: "300", val: 300 },
         ],
         function () { return curBps; },
-        function (val) { applyBitrate(val); },
-        "#3cc49b",
-        "#061712"
+        function (val) { applyBitrate(val); }
       );
       bpsSlider.addEventListener("input", function () {
         curBps = Number(bpsSlider.value);
+        paintRangeTrack(bpsSlider);
         updateBpsHint();
         bpsChips.refresh();
       });
@@ -1004,69 +989,73 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         applyBitrate(bpsSlider.value);
         bpsChips.refresh();
       });
-      panel.appendChild(bpsChips.row);
       updateBpsHint();
-      panel.appendChild(bpsHint);
+      paintRangeTrack(bpsSlider);
+      panel.appendChild(bpsChips.row);
       panel.appendChild(bpsSlider);
 
-      // 4. Async Spacewarp (ASW)
+      // 3. Async Spacewarp (ASW)
       var aswRow = document.createElement("div");
-      aswRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid rgba(255,255,255,0.09);border-bottom:1px solid rgba(255,255,255,0.09);margin-bottom:10px;";
-      var aswLeft = document.createElement("div");
-      aswLeft.innerHTML = '<div style="font-weight:600;font-size:12px;">Async Spacewarp (ASW)</div><div style="font-size:10.8px;color:#8e97a8;">Filler frames on FPS drops. Default Off to avoid warping.</div>';
+      aswRow.style.cssText =
+        "display:flex;align-items:center;justify-content:space-between;gap:10px;" +
+        "margin-top:12px;padding:10px 0;border-top:1px solid " + lineCol + ";border-bottom:1px solid " + lineCol + ";";
+      var aswLbl = document.createElement("span");
+      aswLbl.textContent = "Async Spacewarp (ASW)";
+      aswLbl.style.cssText = "font-size:13px;font-weight:400;color:" + txtCol + ";";
       var aswChips = makeChipRow(
         [
           { label: "Off", val: false },
-          { label: "On (Auto)", val: true },
+          { label: "On", val: true },
         ],
         function () { return curAswOn; },
         function (val) {
           curAswOn = val;
-          setStatus("Updating ASW...", "#9aa2b2");
+          setStatus("Updating ASW...", mutedCol);
           runUnlinkedCli(readConfig(), ["--set-asw", val ? "on" : "off"], function (err, out) {
-            setStatus(err ? ("Error: " + (out || err.message)) : (out || "ASW updated."), err ? "#e26d76" : "#3dd68c");
+            setStatus(err ? ("Error: " + (out || err.message)) : (out || "ASW updated."), err ? "#ff6b6b" : txtCol);
           });
-        },
-        "#3cc49b",
-        "#061712"
+        }
       );
-      aswChips.row.style.width = "146px";
-      aswRow.appendChild(aswLeft);
+      aswChips.row.style.width = "128px";
+      aswRow.appendChild(aswLbl);
       aswRow.appendChild(aswChips.row);
       panel.appendChild(aswRow);
 
-      // 5. Controller Prediction (LinkPred)
+      // 4. Controller Prediction (LinkPred)
       var predHdr = document.createElement("div");
-      predHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;";
-      predHdr.innerHTML = '<span style="font-weight:600;font-size:12px;">Controller Prediction</span><span style="font-size:10.8px;color:#9a8cfa;">Live (~0.5 s)</span>';
+      predHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin:12px 0 6px 0;";
+      var predTitle = document.createElement("span");
+      predTitle.textContent = "Controller Prediction";
+      predTitle.style.cssText = "font-size:13px;font-weight:400;color:" + txtCol + ";";
+      var predLive = document.createElement("span");
+      predLive.textContent = "Live";
+      predLive.style.cssText = "font-size:11.5px;color:" + mutedCol + ";";
+      predHdr.appendChild(predTitle);
+      predHdr.appendChild(predLive);
       panel.appendChild(predHdr);
 
-      var predDesc = document.createElement("div");
-      predDesc.style.cssText = "font-size:10.8px;color:#8e97a8;margin-bottom:6px;";
-      predDesc.textContent =
-        "Changes controller prediction independently of your refresh rate (like native SteamVR headsets and ALVR) while head tracking and display refresh stay native.";
-      panel.appendChild(predDesc);
-
       var customPredRow = document.createElement("div");
-      customPredRow.style.cssText = "display:none;align-items:center;gap:8px;margin-top:6px;";
+      customPredRow.style.cssText = "display:none;align-items:center;gap:10px;margin-top:8px;";
       var predSlider = document.createElement("input");
       predSlider.type = "range";
       predSlider.min = "-25";
       predSlider.max = "50";
       predSlider.step = "0.5";
       predSlider.value = String(curPredOff);
-      predSlider.style.cssText = "flex:1;accent-color:#9a8cfa;";
+      predSlider.style.cssText = "flex:1;";
       var predValLbl = document.createElement("span");
-      predValLbl.style.cssText = "font-size:11px;min-width:56px;text-align:right;color:#9a8cfa;";
+      predValLbl.style.cssText = "font-size:12px;min-width:56px;text-align:right;color:" + txtCol + ";";
       predValLbl.textContent = (curPredOff >= 0 ? "+" : "") + curPredOff.toFixed(1) + " ms";
+      paintRangeTrack(predSlider);
       predSlider.addEventListener("input", function () {
         curPredOff = Number(predSlider.value);
+        paintRangeTrack(predSlider);
         predValLbl.textContent = (curPredOff >= 0 ? "+" : "") + curPredOff.toFixed(1) + " ms";
       });
       predSlider.addEventListener("change", function () {
         curPredOff = Number(predSlider.value);
         runUnlinkedCli(readConfig(), ["--pred-preset", "custom", "--pred-offset", curPredOff.toFixed(2)], function (err, out) {
-          setStatus(err ? ("Error: " + (out || err.message)) : (out || "Prediction updated."), err ? "#e26d76" : "#9a8cfa");
+          setStatus(err ? ("Error: " + (out || err.message)) : "Prediction updated.", err ? "#ff6b6b" : txtCol);
         });
       });
       customPredRow.appendChild(predSlider);
@@ -1078,7 +1067,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
 
       var predChips = makeChipRow(
         [
-          { label: "native/default", val: "off" },
+          { label: "Default", val: "off" },
           { label: "72 Hz", val: "72" },
           { label: "90 Hz", val: "90" },
           { label: "120 Hz", val: "120" },
@@ -1093,32 +1082,32 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
             ? ["--pred-preset", "custom", "--pred-offset", curPredOff.toFixed(2)]
             : ["--pred-preset", val];
           runUnlinkedCli(readConfig(), cliArgs, function (err, out) {
-            setStatus(err ? ("Error: " + (out || err.message)) : (out || "Prediction updated."), err ? "#e26d76" : "#9a8cfa");
+            setStatus(err ? ("Error: " + (out || err.message)) : "Prediction updated.", err ? "#ff6b6b" : txtCol);
           });
-        },
-        "#9a8cfa",
-        "#100c1f"
+        }
       );
       panel.appendChild(predChips.row);
       syncCustomPredRow();
       panel.appendChild(customPredRow);
 
-      // Footer bar inside Advanced panel: Calibrate + Restart Link Service
+      // Footer bar inside Advanced panel: Calibrate + Restart Link
       var foot = document.createElement("div");
-      foot.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.09);";
+      foot.style.cssText =
+        "display:flex;align-items:center;justify-content:space-between;gap:8px;" +
+        "margin-top:12px;padding-top:10px;border-top:1px solid " + lineCol + ";";
 
       var calBtn = document.createElement("button");
       calBtn.type = "button";
       calBtn.textContent = "Calibrate Hz";
       calBtn.style.cssText =
-        "height:27px;padding:0 10px;border-radius:5px;border:1px solid rgba(255,255,255,0.18);cursor:pointer;" +
-        "background:rgba(255,255,255,0.06);color:" + txtCol + ";font-family:" + fontFam + ";font-size:11.5px;";
+        "height:28px;padding:0 12px;border-radius:" + btnRad + ";border:" + btnBdr + ";cursor:pointer;" +
+        "background:" + btnBg + ";color:" + txtCol + ";font-family:" + fontFam + ";font-size:12px;font-weight:500;";
       calBtn.addEventListener("click", function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
-        setStatus("Calibrating from Link Home telemetry...", "#9aa2b2");
+        setStatus("Calibrating...", mutedCol);
         runUnlinkedCli(readConfig(), ["--pred-calibrate"], function (err, out) {
-          setStatus(err ? (out || err.message) : (out || "Calibrated."), err ? "#dfa259" : "#3dd68c");
+          setStatus(err ? (out || err.message) : (out || "Calibrated."), err ? "#dfa259" : txtCol);
         });
       });
 
@@ -1126,21 +1115,21 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         ev.preventDefault();
         ev.stopPropagation();
         restartBtn.disabled = true;
-        setStatus("Restarting Link service & keeping High-Hz Mode active...", "#dfa259");
+        setStatus("Restarting Link...", mutedCol);
         runUnlinkedCli(readConfig(), ["--restart-link-service"], function (err, out) {
           restartBtn.disabled = false;
           if (!err) {
             pendingRestart = false;
             styleRestartBtn();
-            setStatus(out || "Link service restarted with new settings.", "#3dd68c");
+            setStatus("Link restarted.", txtCol);
           } else {
-            setStatus("Restart failed: " + (out || err.message), "#e26d76");
+            setStatus("Restart failed: " + (out || err.message), "#ff6b6b");
           }
         });
       });
 
       var footBtns = document.createElement("div");
-      footBtns.style.cssText = "display:flex;align-items:center;gap:6px;";
+      footBtns.style.cssText = "display:flex;align-items:center;gap:8px;";
       footBtns.appendChild(calBtn);
       footBtns.appendChild(restartBtn);
       foot.appendChild(statusEl);
