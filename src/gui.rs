@@ -75,8 +75,8 @@ const LEGACY_H: f32 = 500.0;
 const Q3_MINIMAL_W: f32 = 500.0;
 const Q3_MINIMAL_H: f32 = 620.0;
 const Q3_MAIN_W: f32 = 860.0;
-const Q3_MAIN_H: f32 = 520.0;
-const Q3_MAIN_WARN_EXTRA_H: f32 = 56.0;
+const Q3_MAIN_H: f32 = 532.0;
+const Q3_MAIN_WARN_EXTRA_H: f32 = 84.0;
 const Q3_ADV_W: f32 = 740.0;
 const Q3_ADV_H: f32 = 660.0;
 
@@ -799,12 +799,14 @@ impl UnLinkedApp {
                                     paint_pill_tag(ui, "RECOMMENDED", CH_HZ);
                                 });
                             });
-                            ui.add_space(10.0);
-                            ui.label(
-                                RichText::new("Minimal app. Settings live inside Link.")
-                                    .size(12.0)
-                                    .color(TEXT_MID),
-                            );
+                            ui.add_space(24.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new("Minimal app. Settings live inside Link.")
+                                        .size(12.0)
+                                        .color(TEXT_MID),
+                                );
+                            });
                             ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                                 if accent_btn(
                                     ui,
@@ -851,12 +853,14 @@ impl UnLinkedApp {
                                         .color(TEXT_HI),
                                 );
                             });
-                            ui.add_space(10.0);
-                            ui.label(
-                                RichText::new("All controls live inside this app.")
-                                    .size(12.0)
-                                    .color(TEXT_MID),
-                            );
+                            ui.add_space(24.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new("All controls live inside this app.")
+                                        .size(12.0)
+                                        .color(TEXT_MID),
+                                );
+                            });
                             ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                                 if secondary_btn(ui, "Use UnLinked App", inner_w, true, false)
                                     .clicked()
@@ -1323,11 +1327,9 @@ impl UnLinkedApp {
             });
             ui.add_space(4.0);
             ui.label(
-                RichText::new(
-                    "Open Meta Horizon Link -> Devices -> Meta Quest 3 -> Graphics Preferences. Pick your refresh rate and expand Advanced for Encode Width, Bitrate (H.264 5-slice), ASW & Controller Prediction.",
-                )
-                .size(10.5)
-                .color(TEXT_MID),
+                RichText::new("Open Devices -> Meta Quest 3 -> Graphics Preferences in Link.")
+                    .size(10.5)
+                    .color(TEXT_MID),
             );
         });
 
@@ -1586,7 +1588,7 @@ impl UnLinkedApp {
             // Row 2: High-Hz Mode
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.set_width((inner_w - 220.0).max(160.0));
+                    ui.set_width((inner_w - 262.0).max(160.0));
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new("High-Hz Mode")
@@ -1600,11 +1602,9 @@ impl UnLinkedApp {
                         ui.label(RichText::new(hz_state_txt).size(10.5).color(hz_state_col));
                     });
                     ui.label(
-                        RichText::new(
-                            "Unlocks refresh rates above 120 Hz. Turn on Keep Active across restarts.",
-                        )
-                        .size(10.2)
-                        .color(TEXT_LO),
+                        RichText::new("Unlocks >120 Hz. Use Keep Active across restarts.")
+                            .size(10.2)
+                            .color(TEXT_LO),
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2170,14 +2170,11 @@ impl UnLinkedApp {
                     .show(ui, |ui| {
                         ui.set_width(inner_w - 22.0);
                         ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width((inner_w - 178.0).max(200.0));
-                                ui.label(
-                                    RichText::new(warn_msg)
-                                        .size(10.2)
-                                        .color(if is_severe { Color32::from_rgb(0xf2, 0xb8, 0x80) } else { ACCENT_AMBER }),
-                                );
-                            });
+                            ui.label(
+                                RichText::new(warn_msg)
+                                    .size(10.5)
+                                    .color(if is_severe { Color32::from_rgb(0xf2, 0xb8, 0x80) } else { ACCENT_AMBER }),
+                            );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if accent_btn(
                                     ui,
