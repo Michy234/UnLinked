@@ -2697,8 +2697,8 @@ mod tests {
         assert!(HOOK_JS_SOURCE.contains("q3-hz-warn"));
         assert!(HOOK_JS_SOURCE.contains("q3-adv-box"));
         assert!(HOOK_JS_SOURCE.contains("q3-adv-panel"));
-        assert!(HOOK_JS_SOURCE.contains("--set-encode-width"));
-        assert!(HOOK_JS_SOURCE.contains("--set-bitrate"));
+        assert!(HOOK_JS_SOURCE.contains("EncodeWidth"));
+        assert!(HOOK_JS_SOURCE.contains("BitrateMbps"));
         assert!(HOOK_JS_SOURCE.contains("--set-asw"));
         assert!(HOOK_JS_SOURCE.contains("--pred-preset"));
         assert!(HOOK_JS_SOURCE.contains("--restart-link-service"));
