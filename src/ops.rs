@@ -8,7 +8,7 @@ use crate::adb::{
 };
 use crate::asar::{
     check_asar_status, read_ui_hook_config, remove_ui_hook_files, save_ui_hook_config,
-    AsarStatus, UiHookConfig,
+    AsarStatus, StreamOverrides, UiHookConfig,
 };
 use crate::config::{
     TargetMode, Q1_DISCORD_CHANNEL, Q1_DISCORD_URL, Q1_EXTRA_RATES, Q3_EXTRA_RATES, Q3_MAX_HZ,
@@ -54,10 +54,70 @@ pub fn max_hz_for_mode(mode: TargetMode) -> u32 {
     }
 }
 
-/// Ensures `HKCU\Software\Oculus\RemoteHeadset\RefreshRate` never exceeds the currently connected
-/// headset's supported maximum (e.g., Quest 1 plugged in while Quest 3 left `RefreshRate=165`,
-/// which otherwise aborts Quest 1's V1 session with `-6100 No timing info`).
-/// Preserves each headset's own saved Hz inside `activeHzMap` for when you plug it back in.
+pub fn stream_overrides_from_reg(reg: &RemoteHeadsetReg) -> StreamOverrides {
+    StreamOverrides {
+        bitrate_mbps: reg.bitrate_mbps,
+        dbr: reg.dbr,
+        dbr_max: reg.dbr_max,
+        encode_width: reg.encode_width,
+        app_width: reg.app_width,
+        hevc: reg.hevc,
+        num_slices: reg.num_slices,
+    }
+}
+
+pub fn apply_stream_overrides_to_reg(reg: &mut RemoteHeadsetReg, ov: &StreamOverrides) {
+    reg.bitrate_mbps = ov.bitrate_mbps;
+    reg.dbr = ov.dbr;
+    reg.dbr_max = ov.dbr_max;
+    reg.encode_width = ov.encode_width;
+    reg.app_width = ov.app_width;
+    reg.hevc = ov.hevc;
+    reg.num_slices = ov.num_slices;
+}
+
+/// Core per-headset swap logic (pure for unit testing): saves the previous owner's
+/// stream overrides into `cfg.stream_map[prev_fam]` (or `"quest3"` if unowned but
+/// Quest 3-shaped) and applies the target headset's own overrides (empty/stock for
+/// Quest 1 and Quest Pro by default).
+pub fn swap_stream_profile_in_config(
+    cfg: &mut UiHookConfig,
+    cur_reg: &mut RemoteHeadsetReg,
+    target_fam: &str,
+) -> bool {
+    let prev_fam = cfg
+        .active_stream_family
+        .as_deref()
+        .map(|s| s.to_ascii_lowercase());
+    if prev_fam.as_deref() == Some(target_fam) {
+        return false;
+    }
+    let cur_ov = stream_overrides_from_reg(cur_reg);
+    match prev_fam.as_deref() {
+        Some(pf @ ("quest1" | "questpro" | "quest3")) => {
+            if cur_ov.is_empty() {
+                cfg.stream_map.remove(pf);
+            } else {
+                cfg.stream_map.insert(pf.to_string(), cur_ov);
+            }
+        }
+        _ => {
+            if cur_ov.is_likely_quest3() {
+                cfg.stream_map.insert("quest3".to_string(), cur_ov);
+            }
+        }
+    }
+    let target_ov = cfg.stream_map.get(target_fam).cloned().unwrap_or_default();
+    apply_stream_overrides_to_reg(cur_reg, &target_ov);
+    cfg.active_stream_family = Some(target_fam.to_string());
+    true
+}
+
+/// Ensures `HKCU\Software\Oculus\RemoteHeadset` matches the currently connected headset:
+/// - `RefreshRate` never exceeds the headset's supported maximum (restoring `activeHzMap[fam]`).
+/// - Stream overrides (`BitrateMbps`, `DBR`, `DBRMax`, `EncodeWidth`, `AppWidth`, `HEVC`, `NumSlices`)
+///   are strictly per-headset via `streamMap[fam]`, so Quest 3's 5-slice / 3104 / 250 Mbps overrides
+///   never leak onto Quest 1 or Quest Pro.
 pub fn sync_registry_hz_for_connected_headset(adb: &AdbStatus) -> Option<String> {
     if !adb.connected || !adb.supported {
         return None;
@@ -68,47 +128,79 @@ pub fn sync_registry_hz_for_connected_headset(adb: &AdbStatus) -> Option<String>
     let max_hz = max_hz_for_mode(mode);
 
     let mut reg = read_hkcu_remote_headset();
-    let cur_hz = reg.refresh_rate?;
-    if cur_hz <= max_hz {
-        return None;
+    let mut cfg = read_ui_hook_config();
+    let mut notes = Vec::new();
+    let mut reg_dirty = false;
+    let mut cfg_dirty = false;
+
+    let prev_stream_fam = cfg.active_stream_family.clone();
+    if swap_stream_profile_in_config(&mut cfg, &mut reg, fam) {
+        reg_dirty = true;
+        cfg_dirty = true;
+        let target_is_empty = cfg.stream_map.get(fam).is_none_or(|o| o.is_empty());
+        notes.push(if target_is_empty {
+            format!(
+                "Stream profile swap ({} -> {fam}): cleared overrides for stock {}.",
+                prev_stream_fam.as_deref().unwrap_or("none"),
+                mode.display_name()
+            )
+        } else {
+            format!(
+                "Stream profile swap ({} -> {fam}): restored saved {} overrides.",
+                prev_stream_fam.as_deref().unwrap_or("none"),
+                mode.display_name()
+            )
+        });
     }
 
-    let mut cfg = read_ui_hook_config();
-    let saved_for_fam = cfg
-        .active_hz_map
-        .get(fam)
-        .copied()
-        .filter(|&h| (60..=max_hz).contains(&h));
+    if let Some(cur_hz) = reg.refresh_rate {
+        if cur_hz > max_hz {
+            let saved_for_fam = cfg
+                .active_hz_map
+                .get(fam)
+                .copied()
+                .filter(|&h| (60..=max_hz).contains(&h));
 
-    let msg = match saved_for_fam {
-        Some(target_hz) => {
-            reg.refresh_rate = Some(target_hz);
-            if let Err(e) = write_hkcu_remote_headset(&reg) {
-                logger::log_event("SYNC", &format!("Failed to sync RefreshRate for {fam}: {e}"));
-                return None;
+            match saved_for_fam {
+                Some(target_hz) => {
+                    reg.refresh_rate = Some(target_hz);
+                    reg_dirty = true;
+                    cfg.active_hz = Some(target_hz);
+                    cfg.headset_family = Some(fam.to_string());
+                    cfg_dirty = true;
+                    notes.push(format!(
+                        "Switched RefreshRate {cur_hz} -> {target_hz} Hz for {} (avoiding -6100).",
+                        mode.display_name()
+                    ));
+                }
+                None => {
+                    reg.refresh_rate = None;
+                    reg_dirty = true;
+                    cfg.active_hz = None;
+                    cfg.headset_family = Some(fam.to_string());
+                    cfg_dirty = true;
+                    notes.push(format!(
+                        "Cleared out-of-range RefreshRate ({cur_hz} Hz > {max_hz} Hz) for {}.",
+                        mode.display_name()
+                    ));
+                }
             }
-            cfg.active_hz = Some(target_hz);
-            cfg.headset_family = Some(fam.to_string());
-            let _ = save_ui_hook_config(&cfg);
-            format!(
-                "Switched RefreshRate {cur_hz} -> {target_hz} Hz for {} (avoiding -6100).",
-                mode.display_name()
-            )
         }
-        None => {
-            if let Err(e) = delete_hkcu_refresh_rate() {
-                logger::log_event("SYNC", &format!("Failed to clear RefreshRate for {fam}: {e}"));
-                return None;
-            }
-            cfg.active_hz = None;
-            cfg.headset_family = Some(fam.to_string());
-            let _ = save_ui_hook_config(&cfg);
-            format!(
-                "Cleared out-of-range RefreshRate ({cur_hz} Hz > {max_hz} Hz) for {}.",
-                mode.display_name()
-            )
+    }
+
+    if !reg_dirty && !cfg_dirty {
+        return None;
+    }
+    if reg_dirty {
+        if let Err(e) = write_hkcu_remote_headset(&reg) {
+            logger::log_event("SYNC", &format!("Failed to sync RemoteHeadset for {fam}: {e}"));
+            return None;
         }
-    };
+    }
+    if cfg_dirty {
+        let _ = save_ui_hook_config(&cfg);
+    }
+    let msg = notes.join(" ");
     logger::log_event("SYNC", &msg);
     Some(msg)
 }
@@ -884,6 +976,17 @@ pub fn remove_patch_for_target(
             .enabled_headsets
             .retain(|h| h != mode.as_family());
         next_cfg.active_hz_map.remove(mode.as_family());
+        next_cfg.stream_map.remove(mode.as_family());
+        if next_cfg.active_stream_family.as_deref() == Some(mode.as_family()) {
+            let mut reg = read_hkcu_remote_headset();
+            apply_stream_overrides_to_reg(&mut reg, &StreamOverrides::default());
+            let _ = write_hkcu_remote_headset(&reg);
+            next_cfg.active_stream_family = None;
+            logs.push(format!(
+                "Cleared {} stream overrides from RemoteHeadset.",
+                mode.display_name()
+            ));
+        }
         if mode == TargetMode::Quest3 {
             next_cfg.custom_hz = None;
         }
@@ -1141,8 +1244,20 @@ pub fn inject_hook_action() -> (bool, Vec<String>) {
 
 pub fn restart_link_service_action() -> (bool, Vec<String>) {
     logger::log_event("HOOK", "Starting safe OVRService restart + hook re-inject");
-    if let Err(e) = ensure_forced_five_slices() {
-        logger::log_event("STREAM", &format!("Warning enforcing 5-slice H.264 before restart: {e}"));
+    let cfg = read_ui_hook_config();
+    let adb = detect_adb_headset(cfg.adb_path.as_deref());
+    let _ = sync_registry_hz_for_connected_headset(&adb);
+    let connected_mode = adb
+        .device_code
+        .as_deref()
+        .and_then(TargetMode::from_device_code);
+    let should_enforce_q3 = matches!(connected_mode, Some(TargetMode::Quest3))
+        || (connected_mode.is_none()
+            && cfg.active_stream_family.as_deref() == Some("quest3"));
+    if should_enforce_q3 {
+        if let Err(e) = ensure_forced_five_slices() {
+            logger::log_event("STREAM", &format!("Warning enforcing 5-slice H.264 before restart: {e}"));
+        }
     }
     if is_admin() {
         match hook::restart_ovr_service_and_inject() {
@@ -1337,37 +1452,69 @@ pub const Q3_ENCODE_WIDTH_DEFAULT: u32 = 3664;
 /// (`BitrateMbps = 200`, `EncodeWidth = 3664`) when unset.
 /// Returns `Ok(true)` if the registry had to be updated (meaning Link service should be restarted).
 pub fn ensure_forced_five_slices() -> Result<bool, String> {
-    let mut reg = read_hkcu_remote_headset();
+    let mut cfg = read_ui_hook_config();
+    let adb = detect_adb_headset(cfg.adb_path.as_deref());
+    let connected_mode = adb
+        .device_code
+        .as_deref()
+        .and_then(TargetMode::from_device_code);
+    let non_q3_connected = matches!(connected_mode, Some(TargetMode::Quest1 | TargetMode::QuestPro));
+
+    let mut q3_ov = cfg
+        .stream_map
+        .get("quest3")
+        .cloned()
+        .unwrap_or_else(|| {
+            let cur = stream_overrides_from_reg(&read_hkcu_remote_headset());
+            if cur.is_likely_quest3() {
+                cur
+            } else {
+                StreamOverrides::default()
+            }
+        });
     let mut changed = false;
-    if reg.num_slices != Some(Q3_FORCED_NUM_SLICES) {
-        reg.num_slices = Some(Q3_FORCED_NUM_SLICES);
+    if q3_ov.num_slices != Some(Q3_FORCED_NUM_SLICES) {
+        q3_ov.num_slices = Some(Q3_FORCED_NUM_SLICES);
         changed = true;
     }
-    if reg.hevc != Some(0) {
-        reg.hevc = Some(0);
+    if q3_ov.hevc != Some(0) {
+        q3_ov.hevc = Some(0);
         changed = true;
     }
-    if reg.bitrate_mbps.is_none() || reg.bitrate_mbps == Some(0) {
-        reg.bitrate_mbps = Some(BITRATE_DEFAULT_MBPS);
-        reg.dbr = Some(0);
-        reg.dbr_max = Some(BITRATE_MAX_MBPS);
+    if q3_ov.bitrate_mbps.is_none() || q3_ov.bitrate_mbps == Some(0) {
+        q3_ov.bitrate_mbps = Some(BITRATE_DEFAULT_MBPS);
+        q3_ov.dbr = Some(0);
+        q3_ov.dbr_max = Some(BITRATE_MAX_MBPS);
         changed = true;
     }
-    if reg.encode_width.is_none() {
-        reg.encode_width = Some(Q3_ENCODE_WIDTH_DEFAULT);
+    if q3_ov.encode_width.is_none() {
+        q3_ov.encode_width = Some(Q3_ENCODE_WIDTH_DEFAULT);
         changed = true;
     }
-    if changed {
+    cfg.stream_map.insert("quest3".to_string(), q3_ov.clone());
+
+    if non_q3_connected {
+        let _ = save_ui_hook_config(&cfg);
+        return Ok(false);
+    }
+
+    let mut reg = read_hkcu_remote_headset();
+    let reg_differs = stream_overrides_from_reg(&reg) != q3_ov;
+    if changed || reg_differs || cfg.active_stream_family.as_deref() != Some("quest3") {
+        apply_stream_overrides_to_reg(&mut reg, &q3_ov);
         write_hkcu_remote_headset(&reg)?;
+        cfg.active_stream_family = Some("quest3".to_string());
+        let _ = save_ui_hook_config(&cfg);
         logger::log_event(
             "STREAM",
             &format!(
-                "Enforced Quest 3 stream defaults: NumSlices={Q3_FORCED_NUM_SLICES}, HEVC=0 (H.264), BitrateMbps={:?}, EncodeWidth={:?}.",
-                reg.bitrate_mbps, reg.encode_width
+                "Enforced Quest 3 stream profile: NumSlices={Q3_FORCED_NUM_SLICES}, HEVC=0 (H.264), BitrateMbps={:?}, EncodeWidth={:?}.",
+                q3_ov.bitrate_mbps, q3_ov.encode_width
             ),
         );
+        return Ok(changed || reg_differs);
     }
-    Ok(changed)
+    Ok(false)
 }
 
 /// Approximate combined height matching Meta Horizon Link's Quest 3 ~1.855:1 aspect ratio, rounded to multiple of 16.
@@ -1394,90 +1541,119 @@ pub fn quest3_render_height_for_width(width: u32) -> u32 {
     ((h + 8) / 16) * 16
 }
 
-/// Sets `HKCU\Software\Oculus\RemoteHeadset\AppWidth` (None clears it back to Automatic) and forces 5-slice H.264.
-pub fn set_render_resolution_action(app_width: Option<u32>) -> (bool, Vec<String>) {
+fn write_q3_stream_override<F>(mut mutate: F, msg: String) -> (bool, Vec<String>)
+where
+    F: FnMut(&mut StreamOverrides),
+{
+    let mut cfg = read_ui_hook_config();
+    let adb = detect_adb_headset(cfg.adb_path.as_deref());
+    let connected_mode = adb
+        .device_code
+        .as_deref()
+        .and_then(TargetMode::from_device_code);
+    let non_q3_connected = matches!(connected_mode, Some(TargetMode::Quest1 | TargetMode::QuestPro));
+
+    let mut q3_ov = cfg
+        .stream_map
+        .get("quest3")
+        .cloned()
+        .unwrap_or_else(|| {
+            if !non_q3_connected {
+                stream_overrides_from_reg(&read_hkcu_remote_headset())
+            } else {
+                StreamOverrides::default()
+            }
+        });
+    q3_ov.num_slices = Some(Q3_FORCED_NUM_SLICES);
+    q3_ov.hevc = Some(0);
+    mutate(&mut q3_ov);
+    cfg.stream_map.insert("quest3".to_string(), q3_ov.clone());
+
+    if non_q3_connected {
+        return match save_ui_hook_config(&cfg) {
+            Ok(()) => {
+                let note = format!("{msg} (saved to Quest 3 profile; current non-Quest 3 headset left untouched)");
+                logger::log_event("STREAM", &note);
+                (true, vec![note])
+            }
+            Err(e) => {
+                logger::log_event("STREAM", &e);
+                (false, vec![e])
+            }
+        };
+    }
+
     let mut reg = read_hkcu_remote_headset();
-    reg.num_slices = Some(Q3_FORCED_NUM_SLICES);
-    reg.hevc = Some(0);
-    let msg = match app_width {
-        None | Some(0) => {
-            reg.app_width = None;
-            "Rendering Resolution set to Automatic (Meta default). Click 'Restart Link to Apply'.".to_string()
+    apply_stream_overrides_to_reg(&mut reg, &q3_ov);
+    match write_hkcu_remote_headset(&reg) {
+        Ok(()) => {
+            cfg.active_stream_family = Some("quest3".to_string());
+            let _ = save_ui_hook_config(&cfg);
+            logger::log_event("STREAM", &msg);
+            (true, vec![msg])
         }
+        Err(e) => {
+            logger::log_event("STREAM", &e);
+            (false, vec![e])
+        }
+    }
+}
+
+/// Sets `HKCU\Software\Oculus\RemoteHeadset\AppWidth` (None clears it back to Automatic) for Quest 3 only.
+pub fn set_render_resolution_action(app_width: Option<u32>) -> (bool, Vec<String>) {
+    let (new_val, msg) = match app_width {
+        None | Some(0) => (
+            None,
+            "Rendering Resolution set to Automatic (Meta default). Click 'Restart Link to Apply'.".to_string(),
+        ),
         Some(w) => {
             let snapped = (((w.clamp(Q3_RENDER_WIDTH_MIN, Q3_RENDER_WIDTH_MAX) + 16) / 32) * 32)
                 .clamp(Q3_RENDER_WIDTH_MIN, Q3_RENDER_WIDTH_MAX);
             let h = quest3_render_height_for_width(snapped);
             let mult = (snapped as f64) / (Q3_RENDER_WIDTH_NATIVE as f64);
-            reg.app_width = Some(snapped);
-            format!("Rendering Resolution set to {snapped}x{h} ({mult:.2}x native). Click 'Restart Link to Apply'.")
+            (
+                Some(snapped),
+                format!("Rendering Resolution set to {snapped}x{h} ({mult:.2}x native). Click 'Restart Link to Apply'."),
+            )
         }
     };
-    match write_hkcu_remote_headset(&reg) {
-        Ok(()) => {
-            logger::log_event("STREAM", &msg);
-            (true, vec![msg])
-        }
-        Err(e) => {
-            logger::log_event("STREAM", &e);
-            (false, vec![e])
-        }
-    }
+    write_q3_stream_override(|ov| ov.app_width = new_val, msg)
 }
 
-/// Sets `HKCU\Software\Oculus\RemoteHeadset\EncodeWidth` (None/0 writes 0 for explicit Auto) and forces 5-slice H.264.
+/// Sets `HKCU\Software\Oculus\RemoteHeadset\EncodeWidth` (None/0 writes 0 for explicit Auto) for Quest 3 only.
 pub fn set_encode_width_action(encode_width: Option<u32>) -> (bool, Vec<String>) {
-    let mut reg = read_hkcu_remote_headset();
-    reg.num_slices = Some(Q3_FORCED_NUM_SLICES);
-    reg.hevc = Some(0);
-    let msg = match encode_width {
-        None | Some(0) => {
-            reg.encode_width = Some(0);
-            "Encode Width set to Auto. Click 'Restart Link to Apply'.".to_string()
-        }
+    let (new_val, msg) = match encode_width {
+        None | Some(0) => (
+            Some(0),
+            "Encode Width set to Auto. Click 'Restart Link to Apply'.".to_string(),
+        ),
         Some(w) => {
             let snapped = (((w.clamp(Q3_ENCODE_WIDTH_MIN, Q3_ENCODE_WIDTH_MAX) + 16) / 32) * 32)
                 .clamp(Q3_ENCODE_WIDTH_MIN, Q3_ENCODE_WIDTH_MAX);
             let h = quest3_render_height_for_width(snapped);
-            reg.encode_width = Some(snapped);
-            format!("Encode Width set to {snapped}x{h}. Click 'Restart Link to Apply'.")
+            (
+                Some(snapped),
+                format!("Encode Width set to {snapped}x{h}. Click 'Restart Link to Apply'."),
+            )
         }
     };
-    match write_hkcu_remote_headset(&reg) {
-        Ok(()) => {
-            logger::log_event("STREAM", &msg);
-            (true, vec![msg])
-        }
-        Err(e) => {
-            logger::log_event("STREAM", &e);
-            (false, vec![e])
-        }
-    }
+    write_q3_stream_override(|ov| ov.encode_width = new_val, msg)
 }
 
-/// Sets Link static encode bitrate (clamped 100..=300 Mbps) and locks H.264 + 5-slice encoding (HEVC=0, DBR=0, NumSlices=5).
+/// Sets Link static encode bitrate (clamped 100..=300 Mbps) for Quest 3 only (DBR=0, H.264 + 5 slices).
 pub fn set_bitrate_action(mbps: u32) -> (bool, Vec<String>) {
     let clamped = mbps.clamp(BITRATE_MIN_MBPS, BITRATE_MAX_MBPS);
-    let mut reg = read_hkcu_remote_headset();
-    reg.bitrate_mbps = Some(clamped);
-    reg.dbr = Some(0);
-    reg.dbr_max = Some(BITRATE_MAX_MBPS);
-    reg.hevc = Some(0); // H.264 only for reliable high-Hz decoding on Quest 3
-    reg.num_slices = Some(Q3_FORCED_NUM_SLICES); // Force 5 slices for parallel encode/decode
-
-    match write_hkcu_remote_headset(&reg) {
-        Ok(()) => {
-            let msg = format!(
-                "Set H.264 Link bitrate to {clamped} Mbps (DBR off, H.264 + 5 slices locked)."
-            );
-            logger::log_event("STREAM", &msg);
-            (true, vec![msg])
-        }
-        Err(e) => {
-            logger::log_event("STREAM", &e);
-            (false, vec![e])
-        }
-    }
+    let msg = format!(
+        "Set H.264 Link bitrate to {clamped} Mbps (DBR off, H.264 + 5 slices locked)."
+    );
+    write_q3_stream_override(
+        |ov| {
+            ov.bitrate_mbps = Some(clamped);
+            ov.dbr = Some(0);
+            ov.dbr_max = Some(BITRATE_MAX_MBPS);
+        },
+        msg,
+    )
 }
 
 fn find_oculus_debug_tool_cli() -> Option<std::path::PathBuf> {
@@ -1621,6 +1797,8 @@ mod tests {
             custom_hz: Some(215),
             active_hz: Some(207),
             active_hz_map: std::collections::BTreeMap::new(),
+            stream_map: std::collections::BTreeMap::new(),
+            active_stream_family: None,
             headset_family: Some("quest3".to_string()),
             adb_path: None,
             ui_mode: None,
@@ -1664,5 +1842,60 @@ mod tests {
         assert_eq!(quest3_render_height_for_width(3104), 1664);
         assert_eq!(quest3_render_height_for_width(5408), 2912);
         assert_eq!(quest3_render_height_for_width(3664) % 16, 0);
+    }
+
+    #[test]
+    fn per_headset_stream_overrides_isolate_quest1_and_questpro_from_quest3() {
+        let mut cfg = UiHookConfig {
+            extra_rates: vec![72, 90, 104],
+            qpro_extra_rates: vec![72, 90, 100, 110, 120],
+            q3_extra_rates: vec![144, 165, 200, 207, 240],
+            enabled_headsets: vec!["quest1".into(), "questpro".into(), "quest3".into()],
+            custom_hz: None,
+            active_hz: None,
+            active_hz_map: std::collections::BTreeMap::new(),
+            stream_map: std::collections::BTreeMap::new(),
+            active_stream_family: Some("quest3".into()),
+            headset_family: Some("quest3".into()),
+            adb_path: None,
+            ui_mode: None,
+            unlinked_exe_path: None,
+            hook_exists: true,
+            hook_path: String::new(),
+            config_path: String::new(),
+        };
+        let mut reg = RemoteHeadsetReg {
+            refresh_rate: Some(165),
+            bitrate_mbps: Some(250),
+            dbr: Some(0),
+            dbr_max: Some(300),
+            encode_width: Some(3104),
+            app_width: None,
+            hevc: Some(0),
+            num_slices: Some(5),
+        };
+
+        // Switch Quest 3 -> Quest 1: Q3 overrides saved, live reg cleared to stock!
+        assert!(swap_stream_profile_in_config(&mut cfg, &mut reg, "quest1"));
+        assert_eq!(cfg.active_stream_family.as_deref(), Some("quest1"));
+        assert_eq!(reg.bitrate_mbps, None);
+        assert_eq!(reg.encode_width, None);
+        assert_eq!(reg.num_slices, None);
+        assert_eq!(reg.hevc, None);
+        assert_eq!(cfg.stream_map["quest3"].encode_width, Some(3104));
+        assert_eq!(cfg.stream_map["quest3"].bitrate_mbps, Some(250));
+        assert_eq!(cfg.stream_map["quest3"].num_slices, Some(5));
+
+        // Switch Quest 1 -> Quest Pro: stays clean/stock!
+        assert!(swap_stream_profile_in_config(&mut cfg, &mut reg, "questpro"));
+        assert_eq!(reg.bitrate_mbps, None);
+        assert_eq!(reg.num_slices, None);
+
+        // Switch Quest Pro -> Quest 3: exact Q3 overrides restored!
+        assert!(swap_stream_profile_in_config(&mut cfg, &mut reg, "quest3"));
+        assert_eq!(reg.bitrate_mbps, Some(250));
+        assert_eq!(reg.encode_width, Some(3104));
+        assert_eq!(reg.num_slices, Some(5));
+        assert_eq!(reg.hevc, Some(0));
     }
 }

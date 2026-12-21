@@ -176,6 +176,76 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
     return hz > SCALING_THRESHOLD_HZ ? 1 : 0;
   }
 
+  var STREAM_KEYS = ["BitrateMbps", "DBR", "DBRMax", "EncodeWidth", "AppWidth", "HEVC", "NumSlices"];
+
+  function readRegStreamOverrides() {
+    var out = {};
+    for (var i = 0; i < STREAM_KEYS.length; i++) {
+      var k = STREAM_KEYS[i];
+      var v = readRegDword(regKey, k);
+      if (v !== null && Number.isFinite(v)) out[k] = v;
+    }
+    return out;
+  }
+
+  function isLikelyQ3Stream(ov) {
+    if (!ov || typeof ov !== "object") return false;
+    if (ov.NumSlices === 5) return true;
+    if (typeof ov.EncodeWidth === "number" && ov.EncodeWidth >= 2784) return true;
+    if (typeof ov.BitrateMbps === "number" && ov.BitrateMbps >= 150) return true;
+    return false;
+  }
+
+  function applyRegStreamOverrides(ov) {
+    var src = ov && typeof ov === "object" ? ov : {};
+    for (var i = 0; i < STREAM_KEYS.length; i++) {
+      var k = STREAM_KEYS[i];
+      if (typeof src[k] === "number" && Number.isFinite(src[k])) {
+        try {
+          cp.execFileSync(regExe, ["add", regKey, "/v", k, "/t", "REG_DWORD", "/d", String(Math.round(src[k])), "/f"], {
+            windowsHide: true,
+            timeout: 1500,
+          });
+        } catch (e) {}
+      } else {
+        try {
+          cp.execFileSync(regExe, ["delete", regKey, "/v", k, "/f"], {
+            windowsHide: true,
+            timeout: 1500,
+          });
+        } catch (e) {}
+      }
+    }
+  }
+
+  function swapStreamProfileForFamily(cfg, fam) {
+    if (!cfg || (fam !== "quest1" && fam !== "questpro" && fam !== "quest3")) return false;
+    if (!cfg.streamMap || typeof cfg.streamMap !== "object") cfg.streamMap = {};
+    if (!cfg.streamMap.quest3 && cfg.q3StreamBackup && typeof cfg.q3StreamBackup === "object") {
+      cfg.streamMap.quest3 = Object.assign({}, cfg.q3StreamBackup);
+    }
+    var prevFam = typeof cfg.activeStreamFamily === "string" ? cfg.activeStreamFamily.toLowerCase() : null;
+    if (prevFam === fam) return false;
+
+    var curOv = readRegStreamOverrides();
+    if (prevFam === "quest1" || prevFam === "questpro" || prevFam === "quest3") {
+      if (Object.keys(curOv).length > 0) {
+        cfg.streamMap[prevFam] = curOv;
+      } else {
+        delete cfg.streamMap[prevFam];
+      }
+    } else if (isLikelyQ3Stream(curOv)) {
+      cfg.streamMap.quest3 = curOv;
+    }
+
+    var targetOv = cfg.streamMap[fam] && typeof cfg.streamMap[fam] === "object" ? cfg.streamMap[fam] : {};
+    applyRegStreamOverrides(targetOv);
+    cfg.activeStreamFamily = fam;
+    writeConfig(cfg);
+    logHook("stream profile swap: " + (prevFam || "none") + " -> " + fam + " target=" + JSON.stringify(targetOv));
+    return true;
+  }
+
   window._h = function (payload) {
     try {
       if (!payload || typeof payload !== "object") return payload;
@@ -183,6 +253,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       var enabled = getEnabledHeadsets(cfg);
       var regHz = readRegHz(cfg);
       var famByHid = {};
+      var detectedFams = [];
 
       if (payload.availableValues && typeof payload.availableValues === "object") {
         Object.keys(payload.availableValues).forEach(function (hid) {
@@ -191,6 +262,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
             : [72];
           var fam = classifyHeadset(hid, arr);
           famByHid[hid] = fam;
+          if (detectedFams.indexOf(fam) < 0) detectedFams.push(fam);
           if (enabled.indexOf(fam) < 0) return;
 
           var famMax = maxHzForFamily(fam);
@@ -212,6 +284,34 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
             .map(Number)
             .sort(function (a, b) { return a - b; });
         });
+      }
+
+      // Per-headset isolation: never let Quest 3's 5-slice/EncodeWidth/Bitrate overrides leak onto Quest 1 or Quest Pro.
+      if (detectedFams.length === 1) {
+        var activeFam = detectedFams[0];
+        if (swapStreamProfileForFamily(cfg, activeFam)) {
+          cfg = readConfig();
+        }
+        var targetFamHz = cfg.activeHzMap && typeof cfg.activeHzMap[activeFam] === "number" ? cfg.activeHzMap[activeFam] : null;
+        if (typeof regHz === "number" && regHz > maxHzForFamily(activeFam)) {
+          if (targetFamHz && targetFamHz >= MIN_HZ && targetFamHz <= maxHzForFamily(activeFam)) {
+            try {
+              cp.execFileSync(regExe, ["add", regKey, "/v", "RefreshRate", "/t", "REG_DWORD", "/d", String(targetFamHz), "/f"], { windowsHide: true, timeout: 1500 });
+              regHz = targetFamHz;
+              cfg.activeHz = targetFamHz;
+              writeConfig(cfg);
+              logHook("clamped RefreshRate for " + activeFam + " -> " + targetFamHz + "Hz");
+            } catch (e) {}
+          } else {
+            try {
+              cp.execFileSync(regExe, ["delete", regKey, "/v", "RefreshRate", "/f"], { windowsHide: true, timeout: 1500 });
+              regHz = null;
+              cfg.activeHz = null;
+              writeConfig(cfg);
+              logHook("cleared out-of-range RefreshRate for " + activeFam);
+            } catch (e) {}
+          }
+        }
       }
 
       if (payload.settings && typeof payload.settings === "object") {
@@ -432,6 +532,12 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
           { windowsHide: true, timeout: 1500 }
         );
         if (fam === "quest3" && hz > 120) {
+          if (!cfg.streamMap || typeof cfg.streamMap !== "object") cfg.streamMap = {};
+          var q3Ov = cfg.streamMap.quest3 && typeof cfg.streamMap.quest3 === "object" ? Object.assign({}, cfg.streamMap.quest3) : {};
+          q3Ov.NumSlices = 5;
+          q3Ov.HEVC = 0;
+          cfg.streamMap.quest3 = q3Ov;
+          cfg.activeStreamFamily = "quest3";
           try {
             cp.execFileSync(regExe, ["add", regKey, "/v", "NumSlices", "/t", "REG_DWORD", "/d", "5", "/f"], { windowsHide: true, timeout: 1500 });
             cp.execFileSync(regExe, ["add", regKey, "/v", "HEVC", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
@@ -1092,6 +1198,11 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
               cp.execFileSync(regExe, ["add", regKey, "/v", "EncodeWidth", "/t", "REG_DWORD", "/d", regEnc, "/f"], { windowsHide: true, timeout: 1500 });
               cp.execFileSync(regExe, ["add", regKey, "/v", "NumSlices", "/t", "REG_DWORD", "/d", "5", "/f"], { windowsHide: true, timeout: 1500 });
               cp.execFileSync(regExe, ["add", regKey, "/v", "HEVC", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
+              var cEnc = readConfig();
+              if (!cEnc.streamMap || typeof cEnc.streamMap !== "object") cEnc.streamMap = {};
+              cEnc.streamMap.quest3 = Object.assign({}, cEnc.streamMap.quest3 || {}, { EncodeWidth: Number(regEnc), NumSlices: 5, HEVC: 0 });
+              cEnc.activeStreamFamily = "quest3";
+              writeConfig(cEnc);
               setStatus("Saved. Click Save & Restart below.", mutedCol);
             } catch (e) {}
           }
@@ -1138,6 +1249,11 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
             cp.execFileSync(regExe, ["add", regKey, "/v", "DBR", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
             cp.execFileSync(regExe, ["add", regKey, "/v", "HEVC", "/t", "REG_DWORD", "/d", "0", "/f"], { windowsHide: true, timeout: 1500 });
             cp.execFileSync(regExe, ["add", regKey, "/v", "NumSlices", "/t", "REG_DWORD", "/d", "5", "/f"], { windowsHide: true, timeout: 1500 });
+            var cBps = readConfig();
+            if (!cBps.streamMap || typeof cBps.streamMap !== "object") cBps.streamMap = {};
+            cBps.streamMap.quest3 = Object.assign({}, cBps.streamMap.quest3 || {}, { BitrateMbps: curBps, DBR: 0, HEVC: 0, NumSlices: 5 });
+            cBps.activeStreamFamily = "quest3";
+            writeConfig(cBps);
             setStatus("Bitrate set to " + curBps + " Mbps.", txtCol);
           } catch (e) {}
         }
@@ -1409,6 +1525,42 @@ pub const ASAR_JS_PATCHES: &[JsPatchSpec] = &[
     },
 ];
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StreamOverrides {
+    #[serde(rename = "BitrateMbps", skip_serializing_if = "Option::is_none")]
+    pub bitrate_mbps: Option<u32>,
+    #[serde(rename = "DBR", skip_serializing_if = "Option::is_none")]
+    pub dbr: Option<u32>,
+    #[serde(rename = "DBRMax", skip_serializing_if = "Option::is_none")]
+    pub dbr_max: Option<u32>,
+    #[serde(rename = "EncodeWidth", skip_serializing_if = "Option::is_none")]
+    pub encode_width: Option<u32>,
+    #[serde(rename = "AppWidth", skip_serializing_if = "Option::is_none")]
+    pub app_width: Option<u32>,
+    #[serde(rename = "HEVC", skip_serializing_if = "Option::is_none")]
+    pub hevc: Option<u32>,
+    #[serde(rename = "NumSlices", skip_serializing_if = "Option::is_none")]
+    pub num_slices: Option<u32>,
+}
+
+impl StreamOverrides {
+    pub fn is_empty(&self) -> bool {
+        self.bitrate_mbps.is_none()
+            && self.dbr.is_none()
+            && self.dbr_max.is_none()
+            && self.encode_width.is_none()
+            && self.app_width.is_none()
+            && self.hevc.is_none()
+            && self.num_slices.is_none()
+    }
+
+    pub fn is_likely_quest3(&self) -> bool {
+        self.num_slices == Some(5)
+            || self.encode_width.is_some_and(|w| w >= 2784)
+            || self.bitrate_mbps.is_some_and(|b| b >= 150)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiHookConfig {
     #[serde(rename = "extraRates")]
@@ -1425,6 +1577,10 @@ pub struct UiHookConfig {
     pub active_hz: Option<u32>,
     #[serde(rename = "activeHzMap", default)]
     pub active_hz_map: BTreeMap<String, u32>,
+    #[serde(rename = "streamMap", default)]
+    pub stream_map: BTreeMap<String, StreamOverrides>,
+    #[serde(rename = "activeStreamFamily", default)]
+    pub active_stream_family: Option<String>,
     #[serde(rename = "headsetFamily", default)]
     pub headset_family: Option<String>,
     #[serde(rename = "adbPath", default)]
@@ -1481,6 +1637,8 @@ pub fn read_ui_hook_config() -> UiHookConfig {
         custom_hz: None,
         active_hz: None,
         active_hz_map: BTreeMap::new(),
+        stream_map: BTreeMap::new(),
+        active_stream_family: None,
         headset_family: None,
         adb_path: None,
         ui_mode: None,
@@ -1526,6 +1684,28 @@ pub fn read_ui_hook_config() -> UiHookConfig {
                     }
                 }
             }
+            if let Some(smap_obj) = val.get("streamMap").and_then(|v| v.as_object()) {
+                for (k, v) in smap_obj {
+                    if let Ok(ov) = serde_json::from_value::<StreamOverrides>(v.clone()) {
+                        if !ov.is_empty() {
+                            cfg.stream_map.insert(k.to_ascii_lowercase(), ov);
+                        }
+                    }
+                }
+            }
+            if !cfg.stream_map.contains_key("quest3") {
+                if let Some(bak) = val.get("q3StreamBackup") {
+                    if let Ok(ov) = serde_json::from_value::<StreamOverrides>(bak.clone()) {
+                        if !ov.is_empty() {
+                            cfg.stream_map.insert("quest3".to_string(), ov);
+                        }
+                    }
+                }
+            }
+            cfg.active_stream_family = val
+                .get("activeStreamFamily")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_ascii_lowercase());
             cfg.custom_hz = val.get("customHz").and_then(|v| v.as_u64()).map(|n| n as u32);
             cfg.active_hz = val.get("activeHz").and_then(|v| v.as_u64()).map(|n| n as u32);
             cfg.headset_family = val
@@ -1621,6 +1801,8 @@ pub fn save_ui_hook_config(cfg: &UiHookConfig) -> Result<(), String> {
         "customHz": cfg.custom_hz,
         "activeHz": cfg.active_hz,
         "activeHzMap": cfg.active_hz_map,
+        "streamMap": cfg.stream_map,
+        "activeStreamFamily": cfg.active_stream_family,
         "headsetFamily": cfg.headset_family,
         "adbPath": cfg.adb_path,
         "uiMode": cfg.ui_mode,
@@ -1656,6 +1838,8 @@ pub fn save_ui_mode_preference(mode: &str) -> Result<(), String> {
             "customHz": cfg.custom_hz,
             "activeHz": cfg.active_hz,
             "activeHzMap": cfg.active_hz_map,
+            "streamMap": cfg.stream_map,
+            "activeStreamFamily": cfg.active_stream_family,
             "headsetFamily": cfg.headset_family,
             "adbPath": cfg.adb_path,
             "uiMode": cfg.ui_mode,
@@ -2295,6 +2479,9 @@ mod tests {
         assert!(HOOK_JS_SOURCE.contains("enabledHeadsets"));
         assert!(HOOK_JS_SOURCE.contains("classifyHeadset"));
         assert!(HOOK_JS_SOURCE.contains("activeHzMap"));
+        assert!(HOOK_JS_SOURCE.contains("streamMap"));
+        assert!(HOOK_JS_SOURCE.contains("activeStreamFamily"));
+        assert!(HOOK_JS_SOURCE.contains("swapStreamProfileForFamily"));
         assert!(HOOK_JS_SOURCE.contains("Custom Hz"));
         assert!(HOOK_JS_SOURCE.contains("q3-hz-warn"));
         assert!(HOOK_JS_SOURCE.contains("q3-adv-box"));
