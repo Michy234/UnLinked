@@ -71,7 +71,7 @@ const MODE_PICKER_H: f32 = 340.0;
 const PICKER_W: f32 = 800.0;
 const PICKER_H: f32 = 440.0;
 const LEGACY_W: f32 = 500.0;
-const LEGACY_H: f32 = 500.0;
+const LEGACY_H: f32 = 565.0;
 const Q3_MINIMAL_W: f32 = 500.0;
 const Q3_MINIMAL_H: f32 = 620.0;
 const Q3_MAIN_W: f32 = 860.0;
@@ -655,9 +655,9 @@ impl UnLinkedApp {
                         self.forced_slices_upgraded = false;
                         self.res_note = Some("Active!".to_string());
                     }
-                    // Don't repeat a redundant success banner for High-Hz Mode / Auto-Enable
-                    // (the status card already flips to Active/Stopped live; details stay in Diagnostics).
-                    if ok && matches!(title.as_str(), "High-Hz Mode" | "Auto-Enable") {
+                    // Only show the bottom toast bar on failures — successful actions already update
+                    // status cards live and keep full output inside Diagnostics.
+                    if ok {
                         self.toast = None;
                     } else {
                         self.toast = Some(ToastNotice { ok, title, detail });
