@@ -76,10 +76,29 @@ pub fn apply_stream_overrides_to_reg(reg: &mut RemoteHeadsetReg, ov: &StreamOver
     reg.num_slices = ov.num_slices;
 }
 
+pub const Q1_DEFAULT_ENCODE_WIDTH: u32 = 2064;
+pub const Q1_DEFAULT_BITRATE_MBPS: u32 = 120;
+pub const Q1_DEFAULT_DBR_MAX_MBPS: u32 = 250;
+pub const Q1_DEFAULT_NUM_SLICES: u32 = 5;
+
+/// Verified SD835-safe Quest 1 default stream profile for locked 104 Hz PCVR
+/// (~7.0 ms decode p50 / ~9.0 ms p95 under the 9.615 ms frame budget).
+pub fn quest1_default_stream_overrides() -> StreamOverrides {
+    StreamOverrides {
+        bitrate_mbps: Some(Q1_DEFAULT_BITRATE_MBPS),
+        dbr: Some(0),
+        dbr_max: Some(Q1_DEFAULT_DBR_MAX_MBPS),
+        encode_width: Some(Q1_DEFAULT_ENCODE_WIDTH),
+        app_width: None,
+        hevc: Some(0),
+        num_slices: Some(Q1_DEFAULT_NUM_SLICES),
+    }
+}
+
 /// Core per-headset swap logic (pure for unit testing): saves the previous owner's
 /// stream overrides into `cfg.stream_map[prev_fam]` (or `"quest3"` if unowned but
-/// Quest 3-shaped) and applies the target headset's own overrides (empty/stock for
-/// Quest 1 and Quest Pro by default).
+/// Quest 3-shaped) and applies the target headset's own overrides (Quest 1 defaults
+/// to the verified 104 Hz SD835 profile when unset; Quest Pro stays clean/stock).
 pub fn swap_stream_profile_in_config(
     cfg: &mut UiHookConfig,
     cur_reg: &mut RemoteHeadsetReg,
@@ -107,7 +126,18 @@ pub fn swap_stream_profile_in_config(
             }
         }
     }
-    let target_ov = cfg.stream_map.get(target_fam).cloned().unwrap_or_default();
+    let target_ov = if target_fam == "quest1" {
+        match cfg.stream_map.get("quest1").cloned() {
+            Some(ov) if !ov.is_empty() => ov,
+            _ => {
+                let d = quest1_default_stream_overrides();
+                cfg.stream_map.insert("quest1".to_string(), d.clone());
+                d
+            }
+        }
+    } else {
+        cfg.stream_map.get(target_fam).cloned().unwrap_or_default()
+    };
     apply_stream_overrides_to_reg(cur_reg, &target_ov);
     cfg.active_stream_family = Some(target_fam.to_string());
     true
@@ -151,6 +181,19 @@ pub fn sync_registry_hz_for_connected_headset(adb: &AdbStatus) -> Option<String>
                 mode.display_name()
             )
         });
+    } else if fam == "quest1"
+        && cfg.stream_map.get("quest1").is_none_or(|o| o.is_empty())
+        && stream_overrides_from_reg(&reg).is_empty()
+    {
+        let d = quest1_default_stream_overrides();
+        apply_stream_overrides_to_reg(&mut reg, &d);
+        cfg.stream_map.insert("quest1".to_string(), d);
+        cfg.active_stream_family = Some("quest1".to_string());
+        reg_dirty = true;
+        cfg_dirty = true;
+        notes.push(format!(
+            "Applied default Quest 1 stream profile ({Q1_DEFAULT_ENCODE_WIDTH}, {Q1_DEFAULT_BITRATE_MBPS} Mbps, DBR off, H.264 {Q1_DEFAULT_NUM_SLICES}-slice)."
+        ));
     }
 
     if let Some(cur_hz) = reg.refresh_rate {
@@ -1875,13 +1918,15 @@ mod tests {
             num_slices: Some(5),
         };
 
-        // Switch Quest 3 -> Quest 1: Q3 overrides saved, live reg cleared to stock!
+        // Switch Quest 3 -> Quest 1: Q3 overrides saved, Quest 1 gets verified 104 Hz defaults!
         assert!(swap_stream_profile_in_config(&mut cfg, &mut reg, "quest1"));
         assert_eq!(cfg.active_stream_family.as_deref(), Some("quest1"));
-        assert_eq!(reg.bitrate_mbps, None);
-        assert_eq!(reg.encode_width, None);
-        assert_eq!(reg.num_slices, None);
-        assert_eq!(reg.hevc, None);
+        assert_eq!(reg.bitrate_mbps, Some(Q1_DEFAULT_BITRATE_MBPS));
+        assert_eq!(reg.encode_width, Some(Q1_DEFAULT_ENCODE_WIDTH));
+        assert_eq!(reg.dbr, Some(0));
+        assert_eq!(reg.dbr_max, Some(Q1_DEFAULT_DBR_MAX_MBPS));
+        assert_eq!(reg.num_slices, Some(Q1_DEFAULT_NUM_SLICES));
+        assert_eq!(reg.hevc, Some(0));
         assert_eq!(cfg.stream_map["quest3"].encode_width, Some(3104));
         assert_eq!(cfg.stream_map["quest3"].bitrate_mbps, Some(250));
         assert_eq!(cfg.stream_map["quest3"].num_slices, Some(5));
@@ -1897,5 +1942,22 @@ mod tests {
         assert_eq!(reg.encode_width, Some(3104));
         assert_eq!(reg.num_slices, Some(5));
         assert_eq!(reg.hevc, Some(0));
+
+        // Custom saved Quest 1 overrides must be preserved instead of reset to defaults.
+        cfg.stream_map.insert(
+            "quest1".into(),
+            StreamOverrides {
+                bitrate_mbps: Some(150),
+                encode_width: Some(2352),
+                hevc: Some(1),
+                num_slices: Some(3),
+                ..Default::default()
+            },
+        );
+        assert!(swap_stream_profile_in_config(&mut cfg, &mut reg, "quest1"));
+        assert_eq!(reg.bitrate_mbps, Some(150));
+        assert_eq!(reg.encode_width, Some(2352));
+        assert_eq!(reg.hevc, Some(1));
+        assert_eq!(reg.num_slices, Some(3));
     }
 }

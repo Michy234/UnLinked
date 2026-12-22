@@ -218,6 +218,15 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
     }
   }
 
+  var DEFAULT_Q1_STREAM = {
+    EncodeWidth: 2064,
+    BitrateMbps: 120,
+    DBR: 0,
+    DBRMax: 250,
+    HEVC: 0,
+    NumSlices: 5
+  };
+
   function swapStreamProfileForFamily(cfg, fam) {
     if (!cfg || (fam !== "quest1" && fam !== "questpro" && fam !== "quest3")) return false;
     if (!cfg.streamMap || typeof cfg.streamMap !== "object") cfg.streamMap = {};
@@ -238,7 +247,18 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       cfg.streamMap.quest3 = curOv;
     }
 
-    var targetOv = cfg.streamMap[fam] && typeof cfg.streamMap[fam] === "object" ? cfg.streamMap[fam] : {};
+    var targetOv;
+    if (fam === "quest1") {
+      var q1Saved = cfg.streamMap.quest1;
+      if (q1Saved && typeof q1Saved === "object" && Object.keys(q1Saved).length > 0) {
+        targetOv = q1Saved;
+      } else {
+        targetOv = Object.assign({}, DEFAULT_Q1_STREAM);
+        cfg.streamMap.quest1 = Object.assign({}, DEFAULT_Q1_STREAM);
+      }
+    } else {
+      targetOv = cfg.streamMap[fam] && typeof cfg.streamMap[fam] === "object" ? cfg.streamMap[fam] : {};
+    }
     applyRegStreamOverrides(targetOv);
     cfg.activeStreamFamily = fam;
     writeConfig(cfg);
@@ -720,6 +740,17 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       // Ensure stream profile matches this headset when modal opens
       if (swapStreamProfileForFamily(cfg, modalFam)) {
         cfg = readConfig();
+      } else if (modalFam === "quest1") {
+        var q1Cur = cfg.streamMap && cfg.streamMap.quest1;
+        var hasQ1Saved = !!(q1Cur && typeof q1Cur === "object" && Object.keys(q1Cur).length > 0);
+        if (!hasQ1Saved && Object.keys(readRegStreamOverrides()).length === 0) {
+          if (!cfg.streamMap || typeof cfg.streamMap !== "object") cfg.streamMap = {};
+          cfg.streamMap.quest1 = Object.assign({}, DEFAULT_Q1_STREAM);
+          cfg.activeStreamFamily = "quest1";
+          applyRegStreamOverrides(DEFAULT_Q1_STREAM);
+          writeConfig(cfg);
+          logHook("seeded default Quest 1 stream profile: " + JSON.stringify(DEFAULT_Q1_STREAM));
+        }
       }
 
       // Quest 1 / Quest Pro: NO Custom Hz row and NO >165 Hz warning — ONLY the per-headset Advanced submenu!
@@ -2712,6 +2743,7 @@ mod tests {
         assert!(HOOK_JS_SOURCE.contains("swapStreamProfileForFamily"));
         assert!(HOOK_JS_SOURCE.contains("detectModalFamily"));
         assert!(HOOK_JS_SOURCE.contains("writeFamilyStreamKeys"));
+        assert!(HOOK_JS_SOURCE.contains("DEFAULT_Q1_STREAM"));
         assert!(HOOK_JS_SOURCE.contains("Video Codec"));
         assert!(HOOK_JS_SOURCE.contains("Encoding Slices"));
         assert!(HOOK_JS_SOURCE.contains("Dynamic Bitrate"));
