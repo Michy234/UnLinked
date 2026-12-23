@@ -248,6 +248,26 @@ pub fn sync_registry_hz_for_connected_headset(adb: &AdbStatus) -> Option<String>
     Some(msg)
 }
 
+pub fn download_adb_action() -> (bool, Vec<String>) {
+    match crate::adb::ensure_adb_downloaded() {
+        Ok(adb_path) => {
+            if let Err(e) = crate::asar::save_adb_path_in_config(&adb_path) {
+                logger::log_event("ADB", &format!("Warning saving adbPath to config: {e}"));
+            }
+            let msg = format!(
+                "Downloaded official Android platform-tools (adb.exe) to {}.",
+                adb_path.display()
+            );
+            logger::log_event("ADB", &msg);
+            (true, vec![msg])
+        }
+        Err(e) => {
+            logger::log_event("ADB", &e);
+            (false, vec![e])
+        }
+    }
+}
+
 pub fn get_full_status(asar_path: &Path, adb_path: Option<&str>) -> FullStatus {
     let asar = check_asar_status(asar_path);
     let adb = detect_adb_headset(adb_path);

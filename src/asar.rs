@@ -372,6 +372,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       cands.push(cfg.adbPath.trim());
     }
     cands.push(path.join(oculusDir, "adb.exe"));
+    cands.push(path.join(oculusDir, "platform-tools", "adb.exe"));
     var pathVar = process.env.PATH || "";
     pathVar.split(path.delimiter).forEach(function (dir) {
       if (dir && dir.trim()) cands.push(path.join(dir.trim(), "adb.exe"));
@@ -2112,6 +2113,41 @@ pub fn save_ui_mode_preference(mode: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Persists the resolved/downloaded `adb.exe` path into `meta_link_hz_config.json`.
+/// Refreshes `meta_link_hz_hook.js` only if the hook is already installed.
+pub fn save_adb_path_in_config(adb_path: &Path) -> Result<(), String> {
+    let (hook_js, cfg_path) = get_ui_hook_paths();
+    let mut cfg = read_ui_hook_config();
+    cfg.adb_path = Some(adb_path.to_string_lossy().to_string());
+    if let Some(parent) = cfg_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if hook_js.is_file() {
+        save_ui_hook_config(&cfg)?;
+    } else {
+        let json_val = serde_json::json!({
+            "extraRates": cfg.extra_rates,
+            "qproExtraRates": cfg.qpro_extra_rates,
+            "q3ExtraRates": cfg.q3_extra_rates,
+            "enabledHeadsets": cfg.enabled_headsets,
+            "customHz": cfg.custom_hz,
+            "activeHz": cfg.active_hz,
+            "activeHzMap": cfg.active_hz_map,
+            "streamMap": cfg.stream_map,
+            "activeStreamFamily": cfg.active_stream_family,
+            "headsetFamily": cfg.headset_family,
+            "adbPath": cfg.adb_path,
+            "uiMode": cfg.ui_mode,
+            "unlinkedExePath": cfg.unlinked_exe_path,
+        });
+        let serialized = serde_json::to_string_pretty(&json_val)
+            .map_err(|e| format!("Failed to serialize UI hook config: {e}"))?;
+        fs::write(&cfg_path, serialized)
+            .map_err(|e| format!("Failed to write {}: {e}", cfg_path.display()))?;
+    }
+    Ok(())
+}
+
 /// Ensures `unlinkedExePath` in `meta_link_hz_config.json` points to the active executable
 /// and refreshes `meta_link_hz_hook.js` if already installed so Meta Horizon Link gets the latest Advanced submenu.
 pub fn sync_unlinked_exe_path_if_installed() {
@@ -2729,6 +2765,7 @@ mod tests {
         assert!(HOOK_JS_SOURCE.contains("SCALING_THRESHOLD_HZ = 207"));
         assert!(HOOK_JS_SOURCE.contains("forceDisplayScaling"));
         assert!(HOOK_JS_SOURCE.contains("resolveAdbExe"));
+        assert!(HOOK_JS_SOURCE.contains("\"platform-tools\", \"adb.exe\""));
         assert!(HOOK_JS_SOURCE.contains("pickQuestSerial"));
         assert!(HOOK_JS_SOURCE.contains("device:monterey"));
         assert!(HOOK_JS_SOURCE.contains("device:seacliff"));

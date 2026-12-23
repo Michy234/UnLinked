@@ -22,8 +22,8 @@ use crate::diagnostics::{diagnose_latest_log, DiagnoseReport};
 use crate::hook::is_watcher_running;
 use crate::logger::export_support_log;
 use crate::ops::{
-    ensure_forced_five_slices, fix_link_wont_launch, get_full_status, inject_hook_action,
-    install_headset_timing_module, install_patch_for_target, query_asw_enabled,
+    download_adb_action, ensure_forced_five_slices, fix_link_wont_launch, get_full_status,
+    inject_hook_action, install_headset_timing_module, install_patch_for_target, query_asw_enabled,
     quest3_render_height_for_width, remove_patch_for_target, restart_link_service_action,
     set_asw_action, set_bitrate_action, set_encode_width_action, set_hz_action,
     set_render_resolution_action, start_watcher_action, stop_watcher_action, FullStatus,
@@ -348,6 +348,7 @@ struct ToastNotice {
 pub struct UnLinkedApp {
     asar_path: PathBuf,
     adb_path: Option<String>,
+    adb_auto_download_tried: bool,
     ui_mode: Option<UiControlMode>,
     selected_mode: Option<TargetMode>,
     q3_advanced_open: bool,
@@ -476,6 +477,7 @@ impl UnLinkedApp {
         let mut app = Self {
             asar_path,
             adb_path,
+            adb_auto_download_tried: false,
             ui_mode,
             selected_mode: initial_mode,
             q3_advanced_open: initial_mode == Some(TargetMode::Quest3)
@@ -608,7 +610,8 @@ impl UnLinkedApp {
         });
     }
 
-    fn poll_events(&mut self) {
+    fn poll_events(&mut self, ctx: &egui::Context) {
+        let mut start_adb_download = false;
         while let Ok(ev) = self.rx.try_recv() {
             self.busy = BusyKind::Idle;
             match ev {
@@ -628,6 +631,13 @@ impl UnLinkedApp {
                         Some(w) => Some(w),
                     };
                     self.hevc_was_on = status.registry.hevc == Some(1);
+                    if !status.adb.adb_found
+                        && self.adb_path.is_none()
+                        && !self.adb_auto_download_tried
+                    {
+                        self.adb_auto_download_tried = true;
+                        start_adb_download = true;
+                    }
                     self.status = Some(status);
                 }
                 BgEvent::ActionFinished {
@@ -688,6 +698,11 @@ impl UnLinkedApp {
                     }
                 },
             }
+        }
+        if start_adb_download && !self.is_busy() {
+            self.spawn_action(ctx, "Download ADB", "Downloading ADB...", |_, _| {
+                download_adb_action()
+            });
         }
     }
 
@@ -1342,16 +1357,29 @@ impl UnLinkedApp {
         ui.add_space(10.0);
 
         // Compact USB status row
+        let adb_found = self.status.as_ref().is_none_or(|s| s.adb.adb_found);
         let usb_connected = self.status.as_ref().is_some_and(|s| s.adb.connected);
+        let mut do_dl_adb_q3 = false;
         deck_frame().show(ui, |ui| {
             let inner_w = (full_w - 32.0).max(200.0);
             ui.set_width(inner_w);
             ui.horizontal(|ui| {
-                paint_dot(ui, if usb_connected { DOT_OK } else { DOT_IDLE });
+                paint_dot(
+                    ui,
+                    if usb_connected {
+                        DOT_OK
+                    } else if !adb_found {
+                        DOT_WARN
+                    } else {
+                        DOT_IDLE
+                    },
+                );
                 ui.add_space(5.0);
                 ui.label(
                     RichText::new(if usb_connected {
                         "Quest 3 USB ready (auto display scaling >207 Hz)"
+                    } else if !adb_found {
+                        "ADB missing — click Download ADB to install official platform-tools"
                     } else {
                         "Connect Quest 3 via USB (ADB) to push >120 Hz settings"
                     })
@@ -1359,12 +1387,21 @@ impl UnLinkedApp {
                     .color(if usb_connected { TEXT_HI } else { TEXT_MID }),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if link_btn(ui, "Refresh", can_act, TEXT_LO, TEXT_HI).clicked() {
+                    if !adb_found {
+                        if link_btn(ui, "Download ADB", can_act, CH_HZ, TEXT_HI).clicked() {
+                            do_dl_adb_q3 = true;
+                        }
+                    } else if link_btn(ui, "Refresh", can_act, TEXT_LO, TEXT_HI).clicked() {
                         self.spawn_refresh_status(ctx);
                     }
                 });
             });
         });
+        if do_dl_adb_q3 {
+            self.spawn_action(ctx, "Download ADB", "Downloading ADB...", |_, _| {
+                download_adb_action()
+            });
+        }
     }
 
     // --- Quest 3 Dedicated "Advanced" Submenu (Resolution, Stream Quality, ASW, Controller Prediction) ---
@@ -1900,16 +1937,26 @@ impl UnLinkedApp {
         let can_act = !self.is_busy();
         let mut do_refresh = false;
         let mut do_install_mod = false;
+        let mut do_dl_adb = false;
 
-        let (dot, state_txt, desc, show_mod_btn, ext_url): (Color32, &str, String, bool, Option<(&str, &str)>) =
+        let (dot, state_txt, desc, show_mod_btn, ext_url, show_dl_adb): (Color32, &str, String, bool, Option<(&str, &str)>, bool) =
             match self.status.as_ref().map(|s| &s.adb) {
-                None => (DOT_IDLE, "Checking", "Looking for USB headset...".to_string(), false, None),
+                None => (DOT_IDLE, "Checking", "Looking for USB headset...".to_string(), false, None, false),
+                Some(a) if !a.adb_found => (
+                    DOT_WARN,
+                    "ADB missing",
+                    "Official Android platform-tools (adb.exe) not found.".to_string(),
+                    false,
+                    None,
+                    true,
+                ),
                 Some(a) if !a.connected => (
                     DOT_WARN,
                     "No USB",
                     "Plug in via USB with Debugging enabled to verify timing module.".to_string(),
                     false,
                     None,
+                    false,
                 ),
                 Some(a) if !a.supported => (
                     DOT_ERR,
@@ -1917,6 +1964,7 @@ impl UnLinkedApp {
                     "Only Quest 1, Quest Pro, and Quest 3 are supported.".to_string(),
                     false,
                     None,
+                    false,
                 ),
                 Some(a) if mode == TargetMode::Quest1 && a.retimed_boot_detected == Some(false) => (
                     DOT_WARN,
@@ -1924,6 +1972,7 @@ impl UnLinkedApp {
                     "Requires a 90/104 Hz retimed boot image first.".to_string(),
                     false,
                     Some(("Get Boot Patch", Q1_DISCORD_URL)),
+                    false,
                 ),
                 Some(a)
                     if mode == TargetMode::QuestPro
@@ -1936,6 +1985,7 @@ impl UnLinkedApp {
                         "Requires CreoleVR display overclock in Magisk first.".to_string(),
                         false,
                         Some(("Open OC Repo", QPRO_OC_URL)),
+                        false,
                     )
                 }
                 Some(a) if a.timing_module_pending_reboot => (
@@ -1944,6 +1994,7 @@ impl UnLinkedApp {
                     "Reboot your headset to activate the timing module.".to_string(),
                     false,
                     None,
+                    false,
                 ),
                 Some(a) if a.timing_module_installed == Some(false) => (
                     DOT_WARN,
@@ -1951,6 +2002,7 @@ impl UnLinkedApp {
                     "Install the headset timing module before using higher Hz.".to_string(),
                     true,
                     None,
+                    false,
                 ),
                 Some(_) => (
                     DOT_OK,
@@ -1958,6 +2010,7 @@ impl UnLinkedApp {
                     "Headset connected and ready over USB.".to_string(),
                     false,
                     None,
+                    false,
                 ),
             };
 
@@ -1980,7 +2033,14 @@ impl UnLinkedApp {
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if show_mod_btn {
+            if show_dl_adb {
+                if compact_btn(ui, "Download ADB", (width - 8.0) * 0.6, can_act).clicked() {
+                    do_dl_adb = true;
+                }
+                if compact_btn(ui, "Refresh", (width - 8.0) * 0.4, can_act).clicked() {
+                    do_refresh = true;
+                }
+            } else if show_mod_btn {
                 if compact_btn(ui, "Install Module", (width - 8.0) * 0.6, can_act).clicked() {
                     do_install_mod = true;
                 }
@@ -1999,7 +2059,11 @@ impl UnLinkedApp {
             }
         });
 
-        if do_refresh {
+        if do_dl_adb {
+            self.spawn_action(ctx, "Download ADB", "Downloading ADB...", |_, _| {
+                download_adb_action()
+            });
+        } else if do_refresh {
             self.spawn_refresh_status(ctx);
         } else if do_install_mod {
             self.spawn_action(ctx, "Timing Module", "Installing...", |_, adb| {
@@ -2956,7 +3020,7 @@ impl UnLinkedApp {
 
 impl eframe::App for UnLinkedApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_events();
+        self.poll_events(ctx);
 
         egui::TopBottomPanel::bottom("ul_footer")
             .show_separator_line(false)

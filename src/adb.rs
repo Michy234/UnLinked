@@ -13,7 +13,233 @@ use crate::config::{
     Q3_MIN_HZ, Q3_SCALING_THRESHOLD_HZ,
 };
 use crate::logger;
-use crate::win32::{random_hex_token, CREATE_NO_WINDOW};
+use crate::win32::{get_oculus_local_dir, random_hex_token, CREATE_NO_WINDOW};
+
+pub const PLATFORM_TOOLS_URL: &str =
+    "https://dl.google.com/android/repository/platform-tools-latest-windows.zip";
+pub const REQUIRED_ADB_FILES: &[&str] = &["adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll"];
+
+pub fn managed_adb_dir() -> PathBuf {
+    get_oculus_local_dir().join("platform-tools")
+}
+
+pub fn managed_adb_path() -> PathBuf {
+    managed_adb_dir().join("adb.exe")
+}
+
+fn has_complete_adb_dir(dir: &Path) -> bool {
+    REQUIRED_ADB_FILES.iter().all(|f| {
+        let p = dir.join(f);
+        p.is_file() && fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false)
+    })
+}
+
+fn system32_tool(name: &str) -> PathBuf {
+    if let Ok(root) = env::var("SystemRoot") {
+        let p = PathBuf::from(root).join("System32").join(name);
+        if p.is_file() {
+            return p;
+        }
+    }
+    PathBuf::from(name)
+}
+
+fn run_tool_hidden(tool: &Path, args: &[&str], timeout_secs: u64) -> Result<(i32, String), String> {
+    let tok = random_hex_token(8);
+    let tmp = env::temp_dir();
+    let out_path = tmp.join(format!("unlinked_tool_out_{tok}.tmp"));
+    let err_path = tmp.join(format!("unlinked_tool_err_{tok}.tmp"));
+
+    let out_file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&out_path)
+        .map_err(|e| format!("Failed to open stdout temp file: {e}"))?;
+    let err_file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&err_path)
+        .map_err(|e| {
+            let _ = fs::remove_file(&out_path);
+            format!("Failed to open stderr temp file: {e}")
+        })?;
+
+    let mut child = match Command::new(tool)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out_file))
+        .stderr(Stdio::from(err_file))
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = fs::remove_file(&out_path);
+            let _ = fs::remove_file(&err_path);
+            return Err(format!("Failed to launch {}: {e}", tool.display()));
+        }
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = fs::remove_file(&out_path);
+                let _ = fs::remove_file(&err_path);
+                return Err(format!("Failed waiting for {}: {e}", tool.display()));
+            }
+        }
+    };
+
+    let stdout = fs::read(&out_path)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let stderr = fs::read(&err_path)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let _ = fs::remove_file(&out_path);
+    let _ = fs::remove_file(&err_path);
+
+    let Some(st) = status else {
+        return Err(format!("{} timed out after {timeout_secs}s", tool.display()));
+    };
+    let mut combined = stdout;
+    if !stderr.trim().is_empty() {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&stderr);
+    }
+    Ok((st.code().unwrap_or(-1), combined.trim().to_string()))
+}
+
+/// Downloads Google's official Android platform-tools archive and extracts only
+/// `adb.exe`, `AdbWinApi.dll`, and `AdbWinUsbApi.dll` into `%LOCALAPPDATA%\Oculus\platform-tools\`.
+pub fn ensure_adb_downloaded() -> Result<PathBuf, String> {
+    let dest_dir = managed_adb_dir();
+    if has_complete_adb_dir(&dest_dir) {
+        return Ok(dest_dir.join("adb.exe"));
+    }
+
+    let tok = random_hex_token(8);
+    let stage = env::temp_dir().join(format!("unlinked_pt_{tok}"));
+    let zip_path = stage.join("platform-tools.zip");
+    fs::create_dir_all(&stage)
+        .map_err(|e| format!("Failed to create temp folder for ADB download: {e}"))?;
+
+    let curl = system32_tool("curl.exe");
+    let zip_str = zip_path.to_string_lossy().to_string();
+    logger::log_event("ADB", &format!("Downloading platform-tools from {PLATFORM_TOOLS_URL}"));
+    let dl_res = run_tool_hidden(
+        &curl,
+        &[
+            "-fsSL",
+            "--retry",
+            "2",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "120",
+            "-o",
+            &zip_str,
+            PLATFORM_TOOLS_URL,
+        ],
+        130,
+    );
+    let (dl_rc, dl_out) = match dl_res {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(format!(
+                "Could not download Android platform-tools ({e}). Install it manually from https://developer.android.com/tools/releases/platform-tools"
+            ));
+        }
+    };
+    if dl_rc != 0 || !zip_path.is_file() {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!(
+            "Failed to download Android platform-tools (rc={dl_rc}: {dl_out}). Check your internet connection or install ADB manually."
+        ));
+    }
+
+    let tar = system32_tool("tar.exe");
+    let stage_str = stage.to_string_lossy().to_string();
+    let ex_res = run_tool_hidden(
+        &tar,
+        &[
+            "-xf",
+            &zip_str,
+            "-C",
+            &stage_str,
+            "platform-tools/adb.exe",
+            "platform-tools/AdbWinApi.dll",
+            "platform-tools/AdbWinUsbApi.dll",
+        ],
+        45,
+    );
+    let (ex_rc, ex_out) = match ex_res {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(format!("Could not extract platform-tools archive ({e})."));
+        }
+    };
+    if ex_rc != 0 {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!(
+            "Failed to extract ADB files from platform-tools.zip (rc={ex_rc}: {ex_out})."
+        ));
+    }
+
+    let extracted_dir = stage.join("platform-tools");
+    if !has_complete_adb_dir(&extracted_dir) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err("Downloaded platform-tools archive is missing adb.exe or WinAPI DLLs.".to_string());
+    }
+
+    fs::create_dir_all(&dest_dir)
+        .map_err(|e| {
+            let _ = fs::remove_dir_all(&stage);
+            format!("Failed to create {}: {e}", dest_dir.display())
+        })?;
+    for fname in REQUIRED_ADB_FILES {
+        let src = extracted_dir.join(fname);
+        let dst = dest_dir.join(fname);
+        if let Err(e) = fs::copy(&src, &dst) {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(format!("Failed to copy {fname} to {}: {e}", dest_dir.display()));
+        }
+    }
+    let _ = fs::remove_dir_all(&stage);
+
+    let adb_exe = dest_dir.join("adb.exe");
+    logger::log_event("ADB", &format!("Installed managed ADB at {}", adb_exe.display()));
+    Ok(adb_exe)
+}
+
+/// Returns an existing `adb.exe`, or downloads Google's official platform-tools when no
+/// explicit `--adb` path was provided.
+pub fn ensure_adb_available(explicit: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(p) = find_adb(explicit) {
+        return Ok(p);
+    }
+    if let Some(exp) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return Err(format!("adb.exe not found at explicit path: {exp}"));
+    }
+    ensure_adb_downloaded()
+}
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Default)]
 pub enum RootMethod {
@@ -204,6 +430,11 @@ pub fn find_adb(explicit: Option<&str>) -> Option<PathBuf> {
                 return Some(pb);
             }
         }
+    }
+
+    let managed_dir = managed_adb_dir();
+    if has_complete_adb_dir(&managed_dir) {
+        return Some(managed_dir.join("adb.exe"));
     }
 
     let mut cands = Vec::new();
@@ -1327,6 +1558,22 @@ mod tests {
         let err = reboot_headset_adb(Some(r"Z:\nonexistent_adb\adb.exe"), Some("SER123"))
             .expect_err("missing adb.exe should fail");
         assert!(err.contains("adb.exe not found"), "{err}");
+    }
+
+    #[test]
+    fn managed_adb_path_and_explicit_guard() {
+        let mp = managed_adb_path();
+        assert_eq!(mp.file_name().and_then(|s| s.to_str()), Some("adb.exe"));
+        assert!(mp
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            == Some("platform-tools"));
+        assert_eq!(REQUIRED_ADB_FILES, &["adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll"]);
+
+        let err = ensure_adb_available(Some(r"Z:\nonexistent_adb\adb.exe"))
+            .expect_err("explicit missing adb path must not trigger network download");
+        assert!(err.contains("explicit path"), "{err}");
     }
 
     #[test]
