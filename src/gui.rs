@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::adb::AdbStatus;
+use crate::adb::{AdbStatus, Quest1BootKind};
 use crate::asar::{
     read_ui_hook_config, save_ui_mode_preference, sync_unlinked_exe_path_if_installed,
 };
@@ -349,6 +349,7 @@ pub struct UnLinkedApp {
     asar_path: PathBuf,
     adb_path: Option<String>,
     adb_auto_download_tried: bool,
+    show_q1_stock_prompt: bool,
     ui_mode: Option<UiControlMode>,
     selected_mode: Option<TargetMode>,
     q3_advanced_open: bool,
@@ -478,6 +479,7 @@ impl UnLinkedApp {
             asar_path,
             adb_path,
             adb_auto_download_tried: false,
+            show_q1_stock_prompt: false,
             ui_mode,
             selected_mode: initial_mode,
             q3_advanced_open: initial_mode == Some(TargetMode::Quest3)
@@ -638,6 +640,12 @@ impl UnLinkedApp {
                         self.adb_auto_download_tried = true;
                         start_adb_download = true;
                     }
+                    if status.adb.connected
+                        && status.adb.device_code.as_deref() == Some("monterey")
+                        && status.adb.retimed_boot_detected == Some(true)
+                    {
+                        self.show_q1_stock_prompt = false;
+                    }
                     self.status = Some(status);
                 }
                 BgEvent::ActionFinished {
@@ -671,6 +679,12 @@ impl UnLinkedApp {
                         self.toast = None;
                     } else {
                         self.toast = Some(ToastNotice { ok, title, detail });
+                    }
+                    if status.adb.connected
+                        && status.adb.device_code.as_deref() == Some("monterey")
+                        && status.adb.retimed_boot_detected == Some(true)
+                    {
+                        self.show_q1_stock_prompt = false;
                     }
                     self.status = Some(status);
                 }
@@ -1134,6 +1148,7 @@ impl UnLinkedApp {
         ui.horizontal(|ui| {
             if link_btn(ui, "< Headsets", !self.is_busy(), TEXT_MID, TEXT_HI).clicked() {
                 self.selected_mode = None;
+                self.show_q1_stock_prompt = false;
                 self.toast = None;
                 self.resize_for_view(ctx, None, self.show_diagnostics);
             }
@@ -1778,6 +1793,7 @@ impl UnLinkedApp {
         ui.horizontal(|ui| {
             if link_btn(ui, "< Headsets", !self.is_busy(), TEXT_MID, TEXT_HI).clicked() {
                 self.selected_mode = None;
+                self.show_q1_stock_prompt = false;
                 self.toast = None;
                 self.resize_for_view(ctx, None, self.show_diagnostics);
             }
@@ -1865,6 +1881,28 @@ impl UnLinkedApp {
                 self.spawn_action(ctx, "Uninstall Patch", "Uninstalling...", move |asar, adb| {
                     remove_patch_for_target(asar, adb, Some(mode), true)
                 });
+            }
+        } else if mode == TargetMode::Quest1
+            && self.status.as_ref().is_some_and(|s| {
+                s.adb.connected
+                    && (s.adb.q1_boot_kind == Quest1BootKind::Stock
+                        || s.adb.retimed_boot_detected == Some(false))
+            })
+        {
+            if hero_btn(
+                ui,
+                "Install Meta Quest 1 Patch",
+                full_w,
+                40.0,
+                can_act,
+                ACCENT_AMBER_BG,
+                Color32::from_rgb(0x2b, 0x22, 0x15),
+                ACCENT_AMBER,
+                TEXT_HI,
+            )
+            .clicked()
+            {
+                self.show_q1_stock_prompt = true;
             }
         } else {
             let btn = hero_btn(
@@ -1966,14 +2004,22 @@ impl UnLinkedApp {
                     None,
                     false,
                 ),
-                Some(a) if mode == TargetMode::Quest1 && a.retimed_boot_detected == Some(false) => (
-                    DOT_WARN,
-                    "Stock boot",
-                    "Requires a 90/104 Hz retimed boot image first.".to_string(),
-                    false,
-                    Some(("Get Boot Patch", Q1_DISCORD_URL)),
-                    false,
-                ),
+                Some(a)
+                    if mode == TargetMode::Quest1
+                        && (a.q1_boot_kind == Quest1BootKind::Stock
+                            || a.retimed_boot_detected == Some(false)) =>
+                {
+                    (
+                        DOT_WARN,
+                        "Stock (72 Hz)",
+                        format!(
+                            "Stock boot image detected. Follow the guide in {Q1_DISCORD_CHANNEL} on Discord to flash the 90/104 Hz boot image."
+                        ),
+                        false,
+                        Some(("Open Discord", Q1_DISCORD_URL)),
+                        false,
+                    )
+                }
                 Some(a)
                     if mode == TargetMode::QuestPro
                         && a.oc_module.is_none()
@@ -1991,7 +2037,16 @@ impl UnLinkedApp {
                 Some(a) if a.timing_module_pending_reboot => (
                     DOT_WARN,
                     "Reboot needed",
-                    "Reboot your headset to activate the timing module.".to_string(),
+                    if mode == TargetMode::Quest1
+                        && matches!(a.q1_boot_kind, Quest1BootKind::Hz90 | Quest1BootKind::Hz104)
+                    {
+                        format!(
+                            "Boot: {}. Reboot your headset to activate the timing module.",
+                            a.q1_boot_kind.label()
+                        )
+                    } else {
+                        "Reboot your headset to activate the timing module.".to_string()
+                    },
                     false,
                     None,
                     false,
@@ -1999,8 +2054,33 @@ impl UnLinkedApp {
                 Some(a) if a.timing_module_installed == Some(false) => (
                     DOT_WARN,
                     "Module missing",
-                    "Install the headset timing module before using higher Hz.".to_string(),
+                    if mode == TargetMode::Quest1
+                        && matches!(a.q1_boot_kind, Quest1BootKind::Hz90 | Quest1BootKind::Hz104)
+                    {
+                        format!(
+                            "Boot: {}. Install the headset timing module before using higher Hz.",
+                            a.q1_boot_kind.label()
+                        )
+                    } else {
+                        "Install the headset timing module before using higher Hz.".to_string()
+                    },
                     true,
+                    None,
+                    false,
+                ),
+                Some(a) if mode == TargetMode::Quest1 && a.q1_boot_kind == Quest1BootKind::Hz104 => (
+                    DOT_OK,
+                    "104 Hz boot",
+                    "104 Hz retimed boot image detected over USB.".to_string(),
+                    false,
+                    None,
+                    false,
+                ),
+                Some(a) if mode == TargetMode::Quest1 && a.q1_boot_kind == Quest1BootKind::Hz90 => (
+                    DOT_OK,
+                    "90 Hz boot",
+                    "90 Hz retimed boot image detected over USB.".to_string(),
+                    false,
                     None,
                     false,
                 ),
@@ -3058,6 +3138,119 @@ impl eframe::App for UnLinkedApp {
                         self.render_diagnostics_drawer(ctx, ui);
                     });
             });
+
+        self.render_q1_stock_prompt_modal(ctx);
+    }
+}
+
+impl UnLinkedApp {
+    fn render_q1_stock_prompt_modal(&mut self, ctx: &egui::Context) {
+        if !self.show_q1_stock_prompt {
+            return;
+        }
+        let mut close_now = false;
+        let mut refresh_now = false;
+        let mut open_discord = false;
+
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("q1_stock_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let resp = ui.allocate_response(screen.size(), Sense::click());
+                ui.painter().rect_filled(
+                    screen,
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(0x05, 0x06, 0x08, 195),
+                );
+                if resp.clicked() {
+                    close_now = true;
+                }
+            });
+
+        egui::Window::new("q1_stock_boot_modal")
+            .order(egui::Order::Tooltip)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .auto_sized()
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_DECK)
+                    .stroke(Stroke::new(1.0_f32, ACCENT_AMBER))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(364.0);
+                ui.horizontal(|ui| {
+                    paint_dot(ui, DOT_WARN);
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Stock Boot Image Detected")
+                            .size(14.5)
+                            .strong()
+                            .color(TEXT_HI),
+                    );
+                });
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "Your Quest 1 is still running the stock 72 Hz boot image. UnLinked requires a 90 Hz or 104 Hz retimed boot image before patching.",
+                    )
+                    .size(11.5)
+                    .color(TEXT_MID),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Join our Discord server and follow the guide in {Q1_DISCORD_CHANNEL} to download and flash the 90 Hz / 104 Hz image:"
+                    ))
+                    .size(11.0)
+                    .color(TEXT_MID),
+                );
+                ui.add_space(4.0);
+                ui.label(RichText::new(Q1_DISCORD_URL).size(11.0).color(CH_HZ));
+                ui.add_space(14.0);
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if hero_btn(
+                        ui,
+                        "Open Discord",
+                        150.0,
+                        34.0,
+                        true,
+                        BTN_INSTALL_BG,
+                        BTN_INSTALL_HOVER,
+                        BTN_INSTALL_BORDER,
+                        BTN_INSTALL_INK,
+                    )
+                    .clicked()
+                    {
+                        open_discord = true;
+                    }
+                    if compact_btn(ui, "Refresh USB", 112.0, !self.is_busy()).clicked() {
+                        refresh_now = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if link_btn(ui, "Close", true, TEXT_MID, TEXT_HI).clicked() {
+                            close_now = true;
+                        }
+                    });
+                });
+            });
+
+        if open_discord {
+            open_url_in_browser(Q1_DISCORD_URL);
+        }
+        if refresh_now {
+            self.spawn_refresh_status(ctx);
+        }
+        if close_now {
+            self.show_q1_stock_prompt = false;
+        }
     }
 }
 

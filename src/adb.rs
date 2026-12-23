@@ -256,6 +256,35 @@ enum AdbRootOutcome {
     Denied,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Default)]
+pub enum Quest1BootKind {
+    #[default]
+    Unknown,
+    Stock,
+    Hz90,
+    Hz104,
+}
+
+impl Quest1BootKind {
+    pub fn from_panel_max_fps(panel_max_fps: Option<u32>) -> Self {
+        match panel_max_fps {
+            Some(fps) if fps <= 72 => Self::Stock,
+            Some(fps) if fps >= 100 => Self::Hz104,
+            Some(fps) if fps > 72 => Self::Hz90,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stock => "Stock (72 Hz)",
+            Self::Hz90 => "90 Hz retimed",
+            Self::Hz104 => "104 Hz retimed",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct AdbStatus {
     pub adb_found: bool,
@@ -275,6 +304,7 @@ pub struct AdbStatus {
     pub panel_max_fps: Option<u32>,
     pub xrs_hmdconfig_size: Option<u64>,
     pub retimed_boot_detected: Option<bool>,
+    pub q1_boot_kind: Quest1BootKind,
     pub timing_module_installed: Option<bool>,
     pub timing_module_pending_reboot: bool,
     pub oc_module: Option<String>,
@@ -840,6 +870,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
                     "elif [ -f /data/adb/modules/q1_link_104hz/system/etc/xrs-hmdconfig.capnp.bin ] && [ ! -f /data/adb/modules/q1_link_104hz/disable ]; then echo MOD=YES; ",
                     "else echo MOD=NO; fi; ",
                     "echo XRS_SIZE=$(stat -c %s /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null || wc -c < /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null); ",
+                    "echo PANEL=$(cat /sys/class/graphics/fb0/msm_fb_panel_info 2>/dev/null | tr '\\n' ' '); ",
                     "echo MAGISK=$(command -v magisk 2>/dev/null || ls /sbin/magisk /debug_ramdisk/magisk /system/bin/magisk /vendor/bin/magisk /data/adb/magisk/magisk /data/adb/magisk/magisk64 /data/adb/magisk/magisk32 2>/dev/null | head -n 1)"
                 )
             } else {
@@ -848,6 +879,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
                     "elif [ -f /data/adb/modules/qpro_link_oc/system/etc/xrs-hmdconfig.capnp.bin ] && [ ! -f /data/adb/modules/qpro_link_oc/disable ]; then echo QPRO_MOD=YES; ",
                     "else echo QPRO_MOD=NO; fi; ",
                     "echo XRS_SIZE=$(stat -c %s /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null || wc -c < /system/etc/xrs-hmdconfig.capnp.bin 2>/dev/null); ",
+                    "echo PANEL=$(cat /sys/class/graphics/fb0/msm_fb_panel_info 2>/dev/null | tr '\\n' ' '); ",
                     "echo MAGISK=$(command -v magisk 2>/dev/null || ls /sbin/magisk /debug_ramdisk/magisk /system/bin/magisk /vendor/bin/magisk /data/adb/magisk/magisk /data/adb/magisk/magisk64 /data/adb/magisk/magisk32 2>/dev/null | head -n 1)"
                 )
             };
@@ -861,6 +893,11 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
                             "XRS_SIZE" => {
                                 if let Ok(sz) = val.parse::<u64>() {
                                     xrs_hmdconfig_size = Some(sz);
+                                }
+                            }
+                            "PANEL" => {
+                                if panel_info.is_empty() && !val.is_empty() {
+                                    panel_info = val;
                                 }
                             }
                             "MAGISK" => {
@@ -898,6 +935,11 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
     }
 
     if let Some((family, display_name, _, _)) = supported_headset_info(&dev_code) {
+        let q1_boot_kind = if dev_code == "monterey" {
+            Quest1BootKind::from_panel_max_fps(panel_max_fps)
+        } else {
+            Quest1BootKind::Unknown
+        };
         let retimed_boot_detected = if dev_code == "monterey" {
             panel_max_fps.map(|f| f > 72)
         } else {
@@ -934,6 +976,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
             panel_max_fps,
             xrs_hmdconfig_size,
             retimed_boot_detected,
+            q1_boot_kind,
             timing_module_installed,
             timing_module_pending_reboot,
             oc_module,
@@ -977,6 +1020,7 @@ pub fn detect_adb_headset(adb_override: Option<&str>) -> AdbStatus {
         panel_max_fps,
         xrs_hmdconfig_size,
         retimed_boot_detected: None,
+        q1_boot_kind: Quest1BootKind::Unknown,
         timing_module_installed: None,
         timing_module_pending_reboot: false,
         oc_module: None,
@@ -1574,6 +1618,16 @@ mod tests {
         let err = ensure_adb_available(Some(r"Z:\nonexistent_adb\adb.exe"))
             .expect_err("explicit missing adb path must not trigger network download");
         assert!(err.contains("explicit path"), "{err}");
+    }
+
+    #[test]
+    fn classifies_q1_boot_image_kind() {
+        assert_eq!(Quest1BootKind::from_panel_max_fps(None), Quest1BootKind::Unknown);
+        assert_eq!(Quest1BootKind::from_panel_max_fps(Some(60)), Quest1BootKind::Stock);
+        assert_eq!(Quest1BootKind::from_panel_max_fps(Some(72)), Quest1BootKind::Stock);
+        assert_eq!(Quest1BootKind::from_panel_max_fps(Some(90)), Quest1BootKind::Hz90);
+        assert_eq!(Quest1BootKind::from_panel_max_fps(Some(104)), Quest1BootKind::Hz104);
+        assert_eq!(Quest1BootKind::from_panel_max_fps(Some(120)), Quest1BootKind::Hz104);
     }
 
     #[test]

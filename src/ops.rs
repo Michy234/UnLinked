@@ -366,10 +366,13 @@ pub fn format_status_report(asar_path: &Path, adb_path: Option<&str>) -> String 
             if st.adb.refresh_rate.is_empty() { "(unset)" } else { &st.adb.refresh_rate }
         ));
         if st.adb.device_code.as_deref() == Some("monterey") {
-            let boot_str = match st.adb.retimed_boot_detected {
-                Some(true) => "retimed (>72 Hz)",
-                Some(false) => "STOCK (72 Hz max - retimed boot image required)",
-                None => "unknown",
+            let boot_str = match st.adb.q1_boot_kind {
+                crate::adb::Quest1BootKind::Hz104 => "104 Hz retimed",
+                crate::adb::Quest1BootKind::Hz90 => "90 Hz retimed",
+                crate::adb::Quest1BootKind::Stock => {
+                    "STOCK (72 Hz max - retimed boot image required)"
+                }
+                crate::adb::Quest1BootKind::Unknown => "unknown",
             };
             let mod_str = if st.adb.timing_module_pending_reboot {
                 "installed (REBOOT HEADSET to activate)"
@@ -611,9 +614,17 @@ pub fn install_patch_for_target(
 
         match dev_code {
             "monterey" => {
+                logger::log_event(
+                    "INSTALL",
+                    &format!(
+                        "Quest 1 boot image detected: {} (panel_max_fps={:?})",
+                        adb_info.q1_boot_kind.label(),
+                        adb_info.panel_max_fps
+                    ),
+                );
                 if adb_info.retimed_boot_detected == Some(false) && !force {
                     let msg = format!(
-                        "Stock Quest 1 boot image detected (72 Hz max). You must flash a 90 Hz / 104 Hz retimed boot image first. Get it on Discord in {Q1_DISCORD_CHANNEL}: {Q1_DISCORD_URL}"
+                        "Stock Quest 1 boot image detected (72 Hz max). You must flash a 90 Hz / 104 Hz retimed boot image first. Follow the guide on Discord in {Q1_DISCORD_CHANNEL}: {Q1_DISCORD_URL}"
                     );
                     logger::log_event("INSTALL", &msg);
                     return (false, vec![msg]);

@@ -264,6 +264,7 @@ pub fn build_support_log(asar_path: &Path, adb_path: Option<&str>) -> String {
     out.push(format!("panel_max_fps: {}", opt_u32(a.panel_max_fps)));
     out.push(format!("xrs_hmdconfig_size: {}", opt_u64(a.xrs_hmdconfig_size)));
     out.push(format!("retimed_boot_detected: {}", opt_bool(a.retimed_boot_detected)));
+    out.push(format!("q1_boot_kind: {:?}", a.q1_boot_kind));
     out.push(format!("timing_module_installed: {}", opt_bool(a.timing_module_installed)));
     out.push(format!("timing_module_pending_reboot: {}", a.timing_module_pending_reboot));
     out.push(format!("root_available: {} (method: {:?})", a.root_available, a.root_method));
