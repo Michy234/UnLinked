@@ -1,6 +1,6 @@
 use eframe::egui::{
     self, Align, Color32, CornerRadius, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense,
-    Stroke, StrokeKind, TextureHandle, Vec2,
+    Shape, Stroke, TextureHandle, Vec2,
 };
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -15,8 +15,8 @@ use crate::asar::{
     read_ui_hook_config, save_ui_mode_preference, sync_unlinked_exe_path_if_installed,
 };
 use crate::config::{
-    TargetMode, APP_TITLE, APP_VERSION, ICON_PNG, Q1_DISCORD_CHANNEL, Q1_DISCORD_URL, QPRO_OC_URL,
-    QUEST1_PNG, QUEST3_PNG, QUESTPRO_PNG,
+    TargetMode, APP_TITLE, ICON_PNG, MONTEREY_CLUB_NAME, Q1_DISCORD_CHANNEL,
+    Q1_DISCORD_URL, QPRO_OC_URL, QUEST1_PNG, QUEST3_PNG, QUESTPRO_PNG, REPO_URL,
 };
 use crate::diagnostics::{diagnose_latest_log, DiagnoseReport};
 use crate::hook::is_watcher_running;
@@ -27,74 +27,92 @@ use crate::ops::{
     install_patch_for_target_with_q1_hz, query_asw_enabled, quest3_render_height_for_width,
     remove_patch_for_target, restart_link_service_action, set_asw_action, set_bitrate_action,
     set_encode_width_action, set_hz_action, set_render_resolution_action, start_watcher_action,
-    stop_watcher_action, validate_q1_boot_for_target_hz, FullStatus,
-    BITRATE_DEFAULT_MBPS, BITRATE_MAX_MBPS, BITRATE_MIN_MBPS, Q3_ENCODE_WIDTH_DEFAULT,
-    Q3_MAX_GHOST_FREE_HZ, Q3_RENDER_WIDTH_MAX, Q3_RENDER_WIDTH_MIN, Q3_RENDER_WIDTH_NATIVE,
-    Q3_SAFE_HZ_CEILING,
+    stop_watcher_action, validate_q1_boot_for_target_hz, FullStatus, BITRATE_DEFAULT_MBPS,
+    BITRATE_MAX_MBPS, BITRATE_MIN_MBPS, Q3_ENCODE_WIDTH_DEFAULT, Q3_RENDER_WIDTH_MAX,
+    Q3_RENDER_WIDTH_MIN, Q3_RENDER_WIDTH_NATIVE, Q3_SAFE_HZ_CEILING,
 };
 use crate::pred::{
-    self, ClientTelemetry, PredConfig, PredPreset, MAX_FINE_TUNE_MS, MAX_OFFSET_MS,
-    MIN_FINE_TUNE_MS, MIN_OFFSET_MS,
+    self, ClientTelemetry, PredConfig, PredPreset, MAX_OFFSET_MS, MIN_OFFSET_MS,
+};
+use crate::updater::{
+    self, DownloadProgress, UpdateInfo,
 };
 use crate::win32::{open_url_in_browser, read_hkcu_remote_headset, reveal_file_in_explorer};
 
-// --- Matte Carbon Studio Palette with Purposeful Hardware Channel Accents ---
-const BG_CANVAS: Color32 = Color32::from_rgb(0x0c, 0x0d, 0x10);
-const BG_DECK: Color32 = Color32::from_rgb(0x13, 0x15, 0x1b);
-const BG_DECK_HOVER: Color32 = Color32::from_rgb(0x18, 0x1b, 0x23);
-const BG_TRACK: Color32 = Color32::from_rgb(0x1a, 0x1e, 0x26);
-const BG_CONSOLE: Color32 = Color32::from_rgb(0x09, 0x0a, 0x0c);
+// --- Google Material You (Material Design 3) Tonal Palette (Seed: Periwinkle Indigo) ---
+const MD_BG: Color32 = Color32::from_rgb(0x11, 0x13, 0x18);
+const MD_SURF_LOW: Color32 = Color32::from_rgb(0x19, 0x1c, 0x22);
+const MD_SURF: Color32 = Color32::from_rgb(0x1d, 0x20, 0x27);
+const MD_SURF_HI: Color32 = Color32::from_rgb(0x27, 0x2b, 0x33);
+const MD_SURF_MAX: Color32 = Color32::from_rgb(0x32, 0x36, 0x40);
 
-const HAIRLINE: Color32 = Color32::from_rgb(0x23, 0x28, 0x33);
-const HAIRLINE_STRONG: Color32 = Color32::from_rgb(0x34, 0x3b, 0x4b);
+const MD_PRIMARY: Color32 = Color32::from_rgb(0xab, 0xc7, 0xff);
+const MD_PRIMARY_HI: Color32 = Color32::from_rgb(0xc4, 0xd9, 0xff);
+const MD_ON_PRIM: Color32 = Color32::from_rgb(0x0b, 0x2f, 0x60);
+const MD_PRIM_CTR: Color32 = Color32::from_rgb(0x24, 0x46, 0x78);
+const MD_PRIM_CTR_HI: Color32 = Color32::from_rgb(0x31, 0x58, 0x92);
+const MD_ON_PCTR: Color32 = Color32::from_rgb(0xd7, 0xe3, 0xff);
 
-const TEXT_HI: Color32 = Color32::from_rgb(0xf0, 0xf2, 0xf6);
-const TEXT_MID: Color32 = Color32::from_rgb(0xa2, 0xaa, 0xb8);
-const TEXT_LO: Color32 = Color32::from_rgb(0x6c, 0x74, 0x84);
+const MD_SEC_CTR: Color32 = Color32::from_rgb(0x3c, 0x47, 0x5a);
+const MD_ON_SCTR: Color32 = Color32::from_rgb(0xda, 0xe2, 0xf7);
 
-// Channel accents (flat, tactile — zero gradients / zero neon card soup)
-const CH_HZ: Color32 = Color32::from_rgb(0x58, 0xb2, 0xf0); // Cerulean sky: Refresh Rate
-const CH_HZ_INK: Color32 = Color32::from_rgb(0x08, 0x13, 0x1c);
-const CH_STREAM: Color32 = Color32::from_rgb(0x3c, 0xc4, 0x9b); // Emerald-teal: Stream & ASW
-const CH_STREAM_INK: Color32 = Color32::from_rgb(0x06, 0x17, 0x12);
-const CH_PRED: Color32 = Color32::from_rgb(0x9a, 0x8c, 0xfa); // Periwinkle: Controller Prediction
-const CH_PRED_INK: Color32 = Color32::from_rgb(0x10, 0x0c, 0x1f);
+const MD_TERT_CTR: Color32 = Color32::from_rgb(0x33, 0x50, 0x43);
+const MD_ON_TCTR: Color32 = Color32::from_rgb(0xb8, 0xf1, 0xd4);
 
-const ACCENT_AMBER: Color32 = Color32::from_rgb(0xdf, 0xa2, 0x59);
-const ACCENT_AMBER_BG: Color32 = Color32::from_rgb(0x1e, 0x19, 0x12);
-const DOT_OK: Color32 = Color32::from_rgb(0x3d, 0xd6, 0x8c);
-const DOT_WARN: Color32 = Color32::from_rgb(0xe5, 0xb5, 0x67);
-const DOT_ERR: Color32 = Color32::from_rgb(0xe2, 0x6d, 0x76);
-const DOT_IDLE: Color32 = Color32::from_rgb(0x4f, 0x56, 0x63);
+const MD_WARN_CTR: Color32 = Color32::from_rgb(0x53, 0x3f, 0x1b);
+const MD_ON_WCTR: Color32 = Color32::from_rgb(0xff, 0xde, 0xa8);
 
-const MODE_PICKER_W: f32 = 700.0;
-const MODE_PICKER_H: f32 = 340.0;
-const PICKER_W: f32 = 800.0;
-const PICKER_H: f32 = 440.0;
-const LEGACY_W: f32 = 500.0;
-const LEGACY_H: f32 = 565.0;
-const Q3_MINIMAL_W: f32 = 500.0;
-const Q3_MINIMAL_H: f32 = 620.0;
-const Q3_MAIN_W: f32 = 860.0;
-const Q3_MAIN_H: f32 = 532.0;
-const Q3_MAIN_WARN_EXTRA_H: f32 = 84.0;
-const Q3_ADV_W: f32 = 740.0;
-const Q3_ADV_H: f32 = 660.0;
+const MD_ERR_CTR: Color32 = Color32::from_rgb(0x5d, 0x2f, 0x2b);
+const MD_ON_ECTR: Color32 = Color32::from_rgb(0xff, 0xda, 0xd4);
 
-// Prominent Install / Uninstall hero button palettes
-const BTN_INSTALL_BG: Color32 = Color32::from_rgb(0x1f, 0x6f, 0xeb);
-const BTN_INSTALL_HOVER: Color32 = Color32::from_rgb(0x2f, 0x7f, 0xf9);
-const BTN_INSTALL_BORDER: Color32 = Color32::from_rgb(0x3d, 0x8b, 0xfd);
-const BTN_INSTALL_INK: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
+const MD_TEXT: Color32 = Color32::from_rgb(0xe2, 0xe2, 0xe9);
+const MD_TEXT_VAR: Color32 = Color32::from_rgb(0xb8, 0xbd, 0xca);
+const MD_OUTLINE: Color32 = Color32::from_rgb(0x43, 0x47, 0x52);
+const MD_BADGE_RED: Color32 = Color32::from_rgb(0xff, 0xb4, 0xab);
 
-const BTN_UNINSTALL_BG: Color32 = Color32::from_rgb(0x35, 0x19, 0x1d);
-const BTN_UNINSTALL_HOVER: Color32 = Color32::from_rgb(0x46, 0x20, 0x26);
-const BTN_UNINSTALL_BORDER: Color32 = Color32::from_rgb(0x8f, 0x35, 0x3d);
-const BTN_UNINSTALL_INK: Color32 = Color32::from_rgb(0xff, 0x85, 0x89);
-const MIN_W: f32 = 460.0;
-const MIN_H: f32 = 420.0;
-const DIAG_EXTRA_H: f32 = 220.0;
+const WIN_W: f32 = 940.0;
+const WIN_H: f32 = 592.0;
+const MIN_W: f32 = 820.0;
+const MIN_H: f32 = 520.0;
+const RAIL_W: f32 = 90.0;
 
+// --- Material Design 3 Motion Curves ---
+fn clamp01(t: f32) -> f32 {
+    t.clamp(0.0, 1.0)
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = clamp01(t);
+    Color32::from_rgba_unmultiplied(
+        lerp(a.r() as f32, b.r() as f32, t).round() as u8,
+        lerp(a.g() as f32, b.g() as f32, t).round() as u8,
+        lerp(a.b() as f32, b.b() as f32, t).round() as u8,
+        lerp(a.a() as f32, b.a() as f32, t).round() as u8,
+    )
+}
+
+fn with_alpha(c: Color32, a: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (c.a() as f32 * clamp01(a)) as u8)
+}
+
+fn m3_decel(t: f32) -> f32 {
+    let t = clamp01(t);
+    1.0 - (1.0 - t).powf(4.0)
+}
+
+fn m3_spring(t: f32) -> f32 {
+    let t = clamp01(t);
+    if t >= 1.0 {
+        return 1.0;
+    }
+    1.0 - (-7.8 * t).exp() * (10.5 * t).cos()
+}
+
+// --- Public / Shared Types ---
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UiControlMode {
     MetaLink,
@@ -120,13 +138,10 @@ impl UiControlMode {
 
 fn resolve_initial_ui_mode(
     cli_ui_mode: Option<&str>,
-    initial_mode: Option<TargetMode>,
+    _initial_mode: Option<TargetMode>,
     initial_advanced: bool,
 ) -> Option<UiControlMode> {
     if let Some(m) = cli_ui_mode {
-        if m.eq_ignore_ascii_case("choose") {
-            return None;
-        }
         if let Some(parsed) = UiControlMode::from_str_opt(m) {
             return Some(parsed);
         }
@@ -138,45 +153,8 @@ fn resolve_initial_ui_mode(
         .ui_mode
         .as_deref()
         .and_then(UiControlMode::from_str_opt);
-    if saved.is_some() {
-        return saved;
-    }
-    let _ = initial_mode;
-    Some(UiControlMode::MetaLink)
+    Some(saved.unwrap_or(UiControlMode::MetaLink))
 }
-
-struct ResolutionPreset {
-    label: &'static str,
-    width: Option<u32>, // None = Automatic
-}
-
-const Q3_RES_PRESETS: &[ResolutionPreset] = &[
-    ResolutionPreset { label: "Auto", width: None },
-    ResolutionPreset { label: "Scaled 3104", width: Some(3104) },
-    ResolutionPreset { label: "Native 4128", width: Some(Q3_RENDER_WIDTH_NATIVE) },
-    ResolutionPreset { label: "High 4864", width: Some(4864) },
-    ResolutionPreset { label: "Max 5408", width: Some(Q3_RENDER_WIDTH_MAX) },
-];
-
-const Q3_ENCODE_PRESETS: &[(&str, Option<u32>)] = &[
-    ("Auto", None),
-    ("2784", Some(2784)),
-    ("3104", Some(3104)),
-    ("3664", Some(3664)),
-    ("4096", Some(4096)),
-];
-
-struct BitratePreset {
-    label: &'static str,
-    mbps: u32,
-}
-
-const BITRATE_PRESETS: &[BitratePreset] = &[
-    BitratePreset { label: "Low", mbps: 150 },
-    BitratePreset { label: "Balanced", mbps: 200 },
-    BitratePreset { label: "Sharp", mbps: 250 },
-    BitratePreset { label: "Max", mbps: 300 },
-];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallGate {
@@ -184,7 +162,6 @@ pub struct InstallGate {
     pub reason: String,
 }
 
-#[cfg(test)]
 pub fn evaluate_install_gate(adb: Option<&AdbStatus>) -> InstallGate {
     evaluate_install_gate_for_mode(adb, None)
 }
@@ -196,7 +173,7 @@ pub fn evaluate_install_gate_for_mode(
     let Some(adb) = adb else {
         return InstallGate {
             allowed: false,
-            reason: "Checking status...".to_string(),
+            reason: "Checking USB headset...".to_string(),
         };
     };
     if !adb.connected {
@@ -220,7 +197,7 @@ pub fn evaluate_install_gate_for_mode(
             return InstallGate {
                 allowed: false,
                 reason: format!(
-                    "Connected headset is {} ({dev_code}), not {}. Switch mode first.",
+                    "Connected headset is {} ({dev_code}), not {}.",
                     adb.device_name.as_deref().unwrap_or(dev_code),
                     selected.display_name()
                 ),
@@ -273,32 +250,31 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder
         .read_info()
-        .map_err(|e| format!("Failed to decode PNG header: {e}"))?;
-    let mut raw = vec![0u8; reader.output_buffer_size()];
+        .map_err(|e| format!("PNG decode error: {e}"))?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
     let info = reader
-        .next_frame(&mut raw)
-        .map_err(|e| format!("Failed to decode PNG frame: {e}"))?;
-    let pixels = (info.width as usize) * (info.height as usize);
-    let data = &raw[..info.buffer_size()];
+        .next_frame(&mut buf)
+        .map_err(|e| format!("PNG frame error: {e}"))?;
+    let raw = &buf[..info.buffer_size()];
     let rgba = match info.color_type {
-        png::ColorType::Rgba => data.to_vec(),
+        png::ColorType::Rgba => raw.to_vec(),
         png::ColorType::Rgb => {
-            let mut out = Vec::with_capacity(pixels * 4);
-            for c in data.chunks_exact(3) {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for c in raw.chunks_exact(3) {
                 out.extend_from_slice(&[c[0], c[1], c[2], 255]);
             }
             out
         }
         png::ColorType::GrayscaleAlpha => {
-            let mut out = Vec::with_capacity(pixels * 4);
-            for c in data.chunks_exact(2) {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for c in raw.chunks_exact(2) {
                 out.extend_from_slice(&[c[0], c[0], c[0], c[1]]);
             }
             out
         }
         png::ColorType::Grayscale => {
-            let mut out = Vec::with_capacity(pixels * 4);
-            for &g in data {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for &g in raw {
                 out.extend_from_slice(&[g, g, g, 255]);
             }
             out
@@ -309,10 +285,38 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
 }
 
 fn load_tex(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<TextureHandle> {
-    decode_png_rgba(bytes).ok().map(|(rgba, w, h)| {
-        let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-        ctx.load_texture(name, img, egui::TextureOptions::LINEAR)
-    })
+    let (rgba, w, h) = decode_png_rgba(bytes).ok()?;
+    let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+    Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR))
+}
+
+// --- Navigation & Background Events ---
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavTab {
+    Devices,
+    Updates,
+    Credits,
+    Options,
+}
+
+impl NavTab {
+    fn index(self) -> usize {
+        match self {
+            NavTab::Devices => 0,
+            NavTab::Updates => 1,
+            NavTab::Credits => 2,
+            NavTab::Options => 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Q3AutoStage {
+    Idle,
+    RunningPatch,
+    RunningHook,
+    Done,
+    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -323,6 +327,22 @@ enum BusyKind {
     Action { label: String },
     Diagnosing,
     ExportingLog,
+    CheckingUpdate,
+    DownloadingUpdate,
+}
+
+#[derive(Debug, Clone)]
+struct ToastNotice {
+    ok: bool,
+    text: String,
+    created: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct Ripple {
+    id: egui::Id,
+    pos: Pos2,
+    start: Instant,
 }
 
 enum BgEvent {
@@ -333,57 +353,85 @@ enum BgEvent {
         logs: Vec<String>,
         status: FullStatus,
     },
+    Q3AutoPatchDone {
+        ok: bool,
+        logs: Vec<String>,
+        status: FullStatus,
+    },
+    Q3AutoHookDone {
+        ok: bool,
+        logs: Vec<String>,
+        status: FullStatus,
+    },
     DiagnoseReady(DiagnoseReport),
     ExportFinished(Result<PathBuf, String>),
-}
-
-struct ToastNotice {
-    ok: bool,
-    title: String,
-    detail: String,
+    UpdateChecked(Result<UpdateInfo, String>),
+    UpdateDownloaded(Result<PathBuf, String>),
 }
 
 pub struct UnLinkedApp {
     asar_path: PathBuf,
     adb_path: Option<String>,
     adb_auto_download_tried: bool,
-    show_q1_stock_prompt: bool,
-    q1_prompt_error: Option<(u32, String)>,
-    ui_mode: Option<UiControlMode>,
+
+    // Navigation & Material 3 Motion State
+    active_tab: NavTab,
+    tab_switch_at: Instant,
+    rail_pill_from_idx: usize,
+    rail_pill_at: Instant,
+    app_start_at: Instant,
+    ripple: Option<Ripple>,
     selected_mode: Option<TargetMode>,
-    q3_advanced_open: bool,
+    show_diagnostics_view: bool,
+
+    // UI Control Mode (default: inside Meta Horizon Link)
+    ui_mode: UiControlMode,
+    in_app_switch_anim: f32,
+
+    // Quest 3 Automated Wizard State
+    q3_auto_stage: Q3AutoStage,
+    q3_auto_started_for_visit: bool,
+    q3_auto_error: Option<String>,
+    q3_stage_changed_at: Instant,
+    q3_show_in_app_panel: bool,
+
+    // Quest 1 Boot-Image Guard State
+    q1_selected_hz: u32,
+    q1_seg_anim: f32,
+
+    // Background & Status
     tx: Sender<BgEvent>,
     rx: Receiver<BgEvent>,
     busy: BusyKind,
     status: Option<FullStatus>,
     diag: Option<DiagnoseReport>,
+    tech_log: String,
+    toast: Option<ToastNotice>,
+
+    // OTA Updater
+    update_info: Option<UpdateInfo>,
+    update_error: Option<String>,
+    update_progress: Option<DownloadProgress>,
+    update_ready_path: Option<PathBuf>,
+    update_checked_auto: bool,
+
+    // Assets
     icon_tex: Option<TextureHandle>,
     q1_tex: Option<TextureHandle>,
     qpro_tex: Option<TextureHandle>,
     q3_tex: Option<TextureHandle>,
-    toast: Option<ToastNotice>,
-    show_diagnostics: bool,
-    tech_log: String,
-    // Refresh rate + Rendering Resolution + Stream Quality (Bitrate / H.264 / Encode / ASW)
+
+    // Optional In-App Quest 3 Tuning State
     custom_hz_input: String,
     app_width_auto: bool,
     app_width: u32,
     encode_width_opt: Option<u32>,
-    pending_service_restart: bool,
-    forced_slices_upgraded: bool,
-    bitrate_was_over_cap: bool,
     bitrate_mbps: u32,
-    bitrate_note: Option<String>,
-    res_note: Option<String>,
-    hevc_was_on: bool,
     asw_enabled: bool,
-    asw_note: Option<String>,
-    // Controller Prediction
     pred_cfg: PredConfig,
     pred_active_hz: u32,
     pred_telemetry: Vec<ClientTelemetry>,
     pred_last_poll: Instant,
-    pred_note: Option<(bool, String)>,
     pred_gui_stop: Arc<AtomicBool>,
     pred_gui_thread: Option<thread::JoinHandle<()>>,
 }
@@ -410,14 +458,15 @@ impl UnLinkedApp {
         initial_advanced: bool,
         initial_ui_mode: Option<&str>,
     ) -> Self {
-        apply_studio_style(&cc.egui_ctx);
+        apply_material_you_style(&cc.egui_ctx);
         sync_unlinked_exe_path_if_installed();
-        let ui_mode = resolve_initial_ui_mode(initial_ui_mode, initial_mode, initial_advanced);
+        let ui_mode = resolve_initial_ui_mode(initial_ui_mode, initial_mode, initial_advanced)
+            .unwrap_or(UiControlMode::MetaLink);
 
-        let icon_tex = load_tex(&cc.egui_ctx, "ul-icon", ICON_PNG);
-        let q1_tex = load_tex(&cc.egui_ctx, "ul-q1", QUEST1_PNG);
-        let qpro_tex = load_tex(&cc.egui_ctx, "ul-qpro", QUESTPRO_PNG);
-        let q3_tex = load_tex(&cc.egui_ctx, "ul-q3", QUEST3_PNG);
+        let icon_tex = load_tex(&cc.egui_ctx, "m3-icon", ICON_PNG);
+        let q1_tex = load_tex(&cc.egui_ctx, "m3-q1", QUEST1_PNG);
+        let qpro_tex = load_tex(&cc.egui_ctx, "m3-qpro", QUESTPRO_PNG);
+        let q3_tex = load_tex(&cc.egui_ctx, "m3-q3", QUEST3_PNG);
 
         let reg = read_hkcu_remote_headset();
         let app_width_auto = reg.app_width.is_none() || reg.app_width == Some(0);
@@ -431,18 +480,11 @@ impl UnLinkedApp {
             Some(0) => None,
             Some(w) => Some(w),
         };
-        let bitrate_was_over_cap = reg.bitrate_mbps.is_some_and(|b| b > BITRATE_MAX_MBPS);
         let bitrate_mbps = reg
             .bitrate_mbps
             .filter(|&b| b > 0)
             .unwrap_or(BITRATE_DEFAULT_MBPS)
             .clamp(BITRATE_MIN_MBPS, BITRATE_MAX_MBPS);
-        let hevc_was_on = reg.hevc == Some(1);
-        let forced_slices_upgraded = if initial_mode == Some(TargetMode::Quest3) {
-            matches!(ensure_forced_five_slices(), Ok(true))
-        } else {
-            false
-        };
         let asw_enabled = query_asw_enabled();
 
         let pred_cfg = pred::load_pred_config();
@@ -474,51 +516,63 @@ impl UnLinkedApp {
         }));
 
         let (tx, rx) = mpsc::channel();
+        let now = Instant::now();
         let mut app = Self {
             asar_path,
             adb_path,
             adb_auto_download_tried: false,
-            show_q1_stock_prompt: false,
-            q1_prompt_error: None,
-            ui_mode,
+            active_tab: NavTab::Devices,
+            tab_switch_at: now,
+            rail_pill_from_idx: 0,
+            rail_pill_at: now - Duration::from_secs(5),
+            app_start_at: now,
+            ripple: None,
             selected_mode: initial_mode,
-            q3_advanced_open: initial_mode == Some(TargetMode::Quest3)
-                && initial_advanced
-                && ui_mode == Some(UiControlMode::UnLinkedApp),
+            show_diagnostics_view: false,
+            ui_mode,
+            in_app_switch_anim: if ui_mode == UiControlMode::UnLinkedApp {
+                1.0
+            } else {
+                0.0
+            },
+            q3_auto_stage: Q3AutoStage::Idle,
+            q3_auto_started_for_visit: false,
+            q3_auto_error: None,
+            q3_stage_changed_at: now,
+            q3_show_in_app_panel: initial_advanced && ui_mode == UiControlMode::UnLinkedApp,
+            q1_selected_hz: 90,
+            q1_seg_anim: 0.0,
             tx,
             rx,
             busy: BusyKind::Idle,
             status: None,
             diag: None,
+            tech_log: "Ready.".to_string(),
+            toast: None,
+            update_info: None,
+            update_error: None,
+            update_progress: None,
+            update_ready_path: None,
+            update_checked_auto: false,
             icon_tex,
             q1_tex,
             qpro_tex,
             q3_tex,
-            toast: None,
-            show_diagnostics: false,
-            tech_log: "Ready.".to_string(),
             custom_hz_input: pred_active_hz.to_string(),
             app_width_auto,
             app_width,
             encode_width_opt,
-            pending_service_restart: forced_slices_upgraded,
-            forced_slices_upgraded,
-            bitrate_was_over_cap,
             bitrate_mbps,
-            bitrate_note: None,
-            res_note: None,
-            hevc_was_on,
             asw_enabled,
-            asw_note: None,
             pred_cfg,
             pred_active_hz,
             pred_telemetry: Vec::new(),
-            pred_last_poll: Instant::now() - Duration::from_secs(10),
-            pred_note: None,
+            pred_last_poll: now - Duration::from_secs(10),
             pred_gui_stop,
             pred_gui_thread,
         };
         app.spawn_refresh_status(&cc.egui_ctx);
+        app.spawn_check_update(&cc.egui_ctx, true);
         app
     }
 
@@ -531,7 +585,10 @@ impl UnLinkedApp {
     }
 
     fn is_busy(&self) -> bool {
-        self.busy != BusyKind::Idle
+        !matches!(
+            self.busy,
+            BusyKind::Idle | BusyKind::CheckingUpdate | BusyKind::DownloadingUpdate
+        )
     }
 
     fn append_log(&mut self, lines: &[String]) {
@@ -544,6 +601,124 @@ impl UnLinkedApp {
         } else {
             self.tech_log = format!("{joined}\n{}", self.tech_log);
         }
+    }
+
+    fn show_toast(&mut self, ok: bool, text: impl Into<String>) {
+        self.toast = Some(ToastNotice {
+            ok,
+            text: text.into(),
+            created: Instant::now(),
+        });
+    }
+
+    fn switch_tab(&mut self, tab: NavTab) {
+        if self.active_tab == tab {
+            if tab == NavTab::Devices {
+                self.selected_mode = None;
+                self.show_diagnostics_view = false;
+                self.q3_auto_started_for_visit = false;
+                self.q3_auto_error = None;
+                self.q3_show_in_app_panel = false;
+            }
+            return;
+        }
+        self.rail_pill_from_idx = self.active_tab.index();
+        self.rail_pill_at = Instant::now();
+        self.active_tab = tab;
+        self.tab_switch_at = Instant::now();
+        if tab != NavTab::Options {
+            self.show_diagnostics_view = false;
+        }
+    }
+
+    fn select_headset(&mut self, ctx: &egui::Context, mode: TargetMode) {
+        self.selected_mode = Some(mode);
+        self.active_tab = NavTab::Devices;
+        self.tab_switch_at = Instant::now();
+        self.q3_auto_error = None;
+        self.q3_auto_started_for_visit = false;
+        self.q3_show_in_app_panel = false;
+        if mode == TargetMode::Quest3 {
+            let _ = ensure_forced_five_slices();
+            self.maybe_start_q3_auto_setup(ctx);
+        } else if mode == TargetMode::Quest1 {
+            if let Some(st) = &self.status {
+                if st.adb.q1_boot_kind == Quest1BootKind::Hz104 {
+                    self.q1_selected_hz = 104;
+                    self.q1_seg_anim = 1.0;
+                } else {
+                    self.q1_selected_hz = 90;
+                    self.q1_seg_anim = 0.0;
+                }
+            }
+        }
+    }
+
+    /// Automatically runs Quest 3 setup steps without forcing the user to click each step.
+    /// Stops only if a step actually fails and requires user intervention.
+    fn maybe_start_q3_auto_setup(&mut self, ctx: &egui::Context) {
+        if self.q3_auto_started_for_visit || self.is_busy() {
+            return;
+        }
+        let Some(ref st) = self.status else {
+            return;
+        };
+        let patch_ok = st.is_mode_installed(TargetMode::Quest3);
+        let hook_ok = st.hook.hook_loaded == Some(true);
+
+        self.q3_auto_started_for_visit = true;
+        self.q3_auto_error = None;
+        self.q3_stage_changed_at = Instant::now();
+
+        if patch_ok && hook_ok {
+            self.q3_auto_stage = Q3AutoStage::Done;
+            return;
+        }
+        if !patch_ok {
+            self.spawn_q3_auto_patch(ctx);
+        } else if st.hook.ovr_running {
+            self.spawn_q3_auto_hook(ctx);
+        } else {
+            // OVRService isn't running yet — let's try inject_hook_action (which starts/recovers it) automatically!
+            self.spawn_q3_auto_hook(ctx);
+        }
+    }
+
+    fn spawn_q3_auto_patch(&mut self, ctx: &egui::Context) {
+        self.q3_auto_stage = Q3AutoStage::RunningPatch;
+        self.q3_stage_changed_at = Instant::now();
+        self.busy = BusyKind::Action {
+            label: "Patching Meta Horizon Link...".to_string(),
+        };
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let asar_path = self.asar_path.clone();
+        let adb_path = self.adb_path.clone();
+        thread::spawn(move || {
+            let (ok, logs) =
+                install_patch_for_target(&asar_path, adb_path.as_deref(), Some(TargetMode::Quest3), false, true);
+            let status = get_full_status(&asar_path, adb_path.as_deref());
+            let _ = tx.send(BgEvent::Q3AutoPatchDone { ok, logs, status });
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_q3_auto_hook(&mut self, ctx: &egui::Context) {
+        self.q3_auto_stage = Q3AutoStage::RunningHook;
+        self.q3_stage_changed_at = Instant::now();
+        self.busy = BusyKind::Action {
+            label: "Enabling High-Hz Mode...".to_string(),
+        };
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let asar_path = self.asar_path.clone();
+        let adb_path = self.adb_path.clone();
+        thread::spawn(move || {
+            let (ok, logs) = inject_hook_action();
+            let status = get_full_status(&asar_path, adb_path.as_deref());
+            let _ = tx.send(BgEvent::Q3AutoHookDone { ok, logs, status });
+            ctx.request_repaint();
+        });
     }
 
     fn spawn_refresh_status(&mut self, ctx: &egui::Context) {
@@ -587,6 +762,42 @@ impl UnLinkedApp {
         });
     }
 
+    fn spawn_check_update(&mut self, ctx: &egui::Context, silent: bool) {
+        if silent && self.update_checked_auto {
+            return;
+        }
+        self.update_checked_auto = true;
+        if !silent {
+            self.busy = BusyKind::CheckingUpdate;
+            self.update_error = None;
+        }
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let res = updater::check_for_updates();
+            let _ = tx.send(BgEvent::UpdateChecked(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_download_update(&mut self, ctx: &egui::Context) {
+        let Some(info) = self.update_info.clone() else {
+            return;
+        };
+        let progress = DownloadProgress::new(info.asset_size);
+        self.update_progress = Some(progress.clone());
+        self.update_error = None;
+        self.update_ready_path = None;
+        self.busy = BusyKind::DownloadingUpdate;
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let res = updater::download_and_verify_update(&info, &progress);
+            let _ = tx.send(BgEvent::UpdateDownloaded(res));
+            ctx.request_repaint();
+        });
+    }
+
     fn spawn_action<F>(&mut self, ctx: &egui::Context, title: &str, busy_label: &str, f: F)
     where
         F: FnOnce(&Path, Option<&str>) -> (bool, Vec<String>) + Send + 'static,
@@ -614,12 +825,14 @@ impl UnLinkedApp {
 
     fn poll_events(&mut self, ctx: &egui::Context) {
         let mut start_adb_download = false;
+        let mut start_q3_hook = false;
+        let mut maybe_q3_auto = false;
+
         while let Ok(ev) = self.rx.try_recv() {
-            self.busy = BusyKind::Idle;
             match ev {
                 BgEvent::StatusReady(status) => {
+                    self.busy = BusyKind::Idle;
                     if let Some(b) = status.registry.bitrate_mbps {
-                        self.bitrate_was_over_cap = b > BITRATE_MAX_MBPS;
                         self.bitrate_mbps = b.clamp(BITRATE_MIN_MBPS, BITRATE_MAX_MBPS);
                     }
                     self.app_width_auto = status.registry.app_width.is_none()
@@ -632,7 +845,6 @@ impl UnLinkedApp {
                         Some(0) => None,
                         Some(w) => Some(w),
                     };
-                    self.hevc_was_on = status.registry.hevc == Some(1);
                     if !status.adb.adb_found
                         && self.adb_path.is_none()
                         && !self.adb_auto_download_tried
@@ -640,15 +852,43 @@ impl UnLinkedApp {
                         self.adb_auto_download_tried = true;
                         start_adb_download = true;
                     }
-                    if let Some((wanted_hz, _)) = self.q1_prompt_error {
-                        if status.adb.connected
-                            && status.adb.device_code.as_deref() == Some("monterey")
-                            && validate_q1_boot_for_target_hz(&status.adb, Some(wanted_hz)).is_ok()
-                        {
-                            self.q1_prompt_error = None;
-                        }
-                    }
                     self.status = Some(status);
+                    if self.selected_mode == Some(TargetMode::Quest3) {
+                        maybe_q3_auto = true;
+                    }
+                }
+                BgEvent::Q3AutoPatchDone { ok, logs, status } => {
+                    self.busy = BusyKind::Idle;
+                    self.append_log(&logs);
+                    self.status = Some(status);
+                    if ok {
+                        start_q3_hook = true;
+                    } else {
+                        self.q3_auto_stage = Q3AutoStage::Failed;
+                        self.q3_stage_changed_at = Instant::now();
+                        self.q3_auto_error = logs
+                            .first()
+                            .cloned()
+                            .or_else(|| Some("Patch failed. Check Diagnostics.".to_string()));
+                    }
+                }
+                BgEvent::Q3AutoHookDone { ok, logs, status } => {
+                    self.busy = BusyKind::Idle;
+                    self.append_log(&logs);
+                    self.status = Some(status);
+                    if ok {
+                        self.q3_auto_stage = Q3AutoStage::Done;
+                        self.q3_stage_changed_at = Instant::now();
+                        self.q3_auto_error = None;
+                        self.show_toast(true, "Quest 3 ready — open Meta Horizon Link");
+                    } else {
+                        self.q3_auto_stage = Q3AutoStage::Failed;
+                        self.q3_stage_changed_at = Instant::now();
+                        self.q3_auto_error = logs
+                            .first()
+                            .cloned()
+                            .or_else(|| Some("Could not enable High-Hz Mode.".to_string()));
+                    }
                 }
                 BgEvent::ActionFinished {
                     title,
@@ -656,68 +896,80 @@ impl UnLinkedApp {
                     logs,
                     status,
                 } => {
+                    self.busy = BusyKind::Idle;
                     self.append_log(&logs);
-                    let detail = if ok {
-                        logs.iter()
-                            .rev()
-                            .find(|l| !l.trim().is_empty() && !l.starts_with("IMPORTANT:"))
-                            .cloned()
-                            .unwrap_or_else(|| "Done.".to_string())
-                    } else {
-                        logs.first()
-                            .cloned()
-                            .unwrap_or_else(|| "Action failed. Open Diagnostics.".to_string())
-                    };
                     self.pred_active_hz = pred::active_link_hz();
                     self.custom_hz_input = self.pred_active_hz.to_string();
-                    if ok && title == "Restart Link Service" {
-                        self.pending_service_restart = false;
-                        self.forced_slices_upgraded = false;
-                        self.res_note = Some("Active!".to_string());
-                    }
-                    // Only show the bottom toast bar on failures — successful actions already update
-                    // status cards live and keep full output inside Diagnostics.
                     if ok {
-                        self.toast = None;
-                    } else {
-                        self.toast = Some(ToastNotice { ok, title, detail });
-                    }
-                    if let Some((wanted_hz, _)) = self.q1_prompt_error {
-                        if status.adb.connected
-                            && status.adb.device_code.as_deref() == Some("monterey")
-                            && validate_q1_boot_for_target_hz(&status.adb, Some(wanted_hz)).is_ok()
-                        {
-                            self.q1_prompt_error = None;
+                        if title == "Uninstall Patch" {
+                            self.q3_auto_stage = Q3AutoStage::Idle;
+                            self.q3_auto_started_for_visit = false;
                         }
+                        self.show_toast(true, format!("{title} done"));
+                    } else {
+                        let msg = logs
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| format!("{title} failed"));
+                        self.show_toast(false, msg);
                     }
                     self.status = Some(status);
                 }
                 BgEvent::DiagnoseReady(rep) => {
+                    self.busy = BusyKind::Idle;
                     self.diag = Some(rep);
                 }
-                BgEvent::ExportFinished(res) => match res {
-                    Ok(path) => {
-                        let msg = format!("Saved to {}", path.display());
-                        self.append_log(std::slice::from_ref(&msg));
-                        self.toast = Some(ToastNotice {
-                            ok: true,
-                            title: "Support Log Saved".to_string(),
-                            detail: msg,
-                        });
-                        reveal_file_in_explorer(&path);
+                BgEvent::ExportFinished(res) => {
+                    self.busy = BusyKind::Idle;
+                    match res {
+                        Ok(path) => {
+                            self.append_log(&[format!("Saved log to {}", path.display())]);
+                            self.show_toast(true, "Support log saved");
+                            reveal_file_in_explorer(&path);
+                        }
+                        Err(e) => {
+                            self.append_log(std::slice::from_ref(&e));
+                            self.show_toast(false, e);
+                        }
                     }
-                    Err(e) => {
-                        self.append_log(std::slice::from_ref(&e));
-                        self.toast = Some(ToastNotice {
-                            ok: false,
-                            title: "Export Failed".to_string(),
-                            detail: e,
-                        });
+                }
+                BgEvent::UpdateChecked(res) => {
+                    if matches!(self.busy, BusyKind::CheckingUpdate) {
+                        self.busy = BusyKind::Idle;
                     }
-                },
+                    match res {
+                        Ok(info) => {
+                            self.update_error = None;
+                            self.update_info = Some(info);
+                        }
+                        Err(e) => {
+                            if self.active_tab == NavTab::Updates {
+                                self.update_error = Some(e);
+                            }
+                        }
+                    }
+                }
+                BgEvent::UpdateDownloaded(res) => {
+                    self.busy = BusyKind::Idle;
+                    match res {
+                        Ok(path) => {
+                            self.update_ready_path = Some(path);
+                            self.show_toast(true, "Update verified — ready to restart");
+                        }
+                        Err(e) => {
+                            self.update_error = Some(e);
+                            self.update_progress = None;
+                        }
+                    }
+                }
             }
         }
-        if start_adb_download && !self.is_busy() {
+
+        if start_q3_hook && !self.is_busy() {
+            self.spawn_q3_auto_hook(ctx);
+        } else if maybe_q3_auto && !self.is_busy() {
+            self.maybe_start_q3_auto_setup(ctx);
+        } else if start_adb_download && !self.is_busy() {
             self.spawn_action(ctx, "Download ADB", "Downloading ADB...", |_, _| {
                 download_adb_action()
             });
@@ -737,240 +989,238 @@ impl UnLinkedApp {
         ctx.request_repaint_after(Duration::from_secs(1));
     }
 
-    fn resize_for_view(&self, ctx: &egui::Context, mode: Option<TargetMode>, diag: bool) {
-        let extra = if diag { DIAG_EXTRA_H } else { 0.0 };
-        let (w, h) = match (self.ui_mode, mode) {
-            (None, None) => (MODE_PICKER_W, MODE_PICKER_H + extra),
-            (_, None) => (PICKER_W, PICKER_H + extra),
-            (Some(UiControlMode::MetaLink), Some(TargetMode::Quest3)) => {
-                (Q3_MINIMAL_W, Q3_MINIMAL_H + extra)
-            }
-            (_, Some(TargetMode::Quest3)) if self.q3_advanced_open => (Q3_ADV_W, Q3_ADV_H + extra),
-            (_, Some(TargetMode::Quest3)) => {
-                let warn_extra = if self.pred_active_hz > Q3_SAFE_HZ_CEILING {
-                    Q3_MAIN_WARN_EXTRA_H
-                } else {
-                    0.0
-                };
-                (Q3_MAIN_W, Q3_MAIN_H + warn_extra + extra)
-            }
-            (_, Some(TargetMode::Quest1 | TargetMode::QuestPro)) => (LEGACY_W, LEGACY_H + extra),
+    fn update_animations(&mut self, ctx: &egui::Context) {
+        let dt = ctx.input(|i| i.unstable_dt).min(0.05);
+        let mut animating = false;
+
+        let target_sw = if self.ui_mode == UiControlMode::UnLinkedApp {
+            1.0
+        } else {
+            0.0
         };
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w, h)));
-    }
-
-    fn switch_ui_mode(&mut self, ctx: &egui::Context, new_mode: UiControlMode) {
-        self.ui_mode = Some(new_mode);
-        if new_mode == UiControlMode::MetaLink {
-            self.q3_advanced_open = false;
+        if (self.in_app_switch_anim - target_sw).abs() > 0.005 {
+            self.in_app_switch_anim += (target_sw - self.in_app_switch_anim) * (dt * 12.0).min(1.0);
+            animating = true;
+        } else {
+            self.in_app_switch_anim = target_sw;
         }
-        let _ = save_ui_mode_preference(new_mode.as_str());
-        self.toast = None;
-        self.resize_for_view(ctx, self.selected_mode, self.show_diagnostics);
-    }
 
-    // --- VIEW 0: First-Launch Control Mode Choice ---
-    fn render_mode_choice(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if let Some(ref tex) = self.icon_tex {
-                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(22.0)));
-                ui.add_space(6.0);
+        let target_seg = if self.q1_selected_hz == 104 { 1.0 } else { 0.0 };
+        if (self.q1_seg_anim - target_seg).abs() > 0.004 {
+            self.q1_seg_anim += (target_seg - self.q1_seg_anim) * (dt * 13.0).min(1.0);
+            animating = true;
+        } else {
+            self.q1_seg_anim = target_seg;
+        }
+
+        if self.app_start_at.elapsed().as_secs_f32() < 0.85
+            || self.tab_switch_at.elapsed().as_secs_f32() < 0.45
+            || self.rail_pill_at.elapsed().as_secs_f32() < 0.45
+            || self.q3_stage_changed_at.elapsed().as_secs_f32() < 0.55
+            || matches!(self.busy, BusyKind::DownloadingUpdate)
+            || matches!(self.q3_auto_stage, Q3AutoStage::RunningPatch | Q3AutoStage::RunningHook)
+        {
+            animating = true;
+        }
+
+        if let Some(ref r) = self.ripple {
+            if r.start.elapsed().as_secs_f32() < 0.48 {
+                animating = true;
+            } else {
+                self.ripple = None;
             }
-            ui.label(
-                RichText::new(APP_TITLE)
-                    .size(16.0)
-                    .strong()
-                    .color(TEXT_HI),
-            );
-            ui.add_space(6.0);
-            ui.label(RichText::new(APP_VERSION).size(10.5).color(TEXT_LO));
-        });
+        }
 
-        ui.add_space(18.0);
-        ui.label(
-            RichText::new("Choose how you want to control UnLinked")
-                .size(20.0)
-                .strong()
-                .color(TEXT_HI),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("You can switch anytime from the top bar.")
-                .size(11.5)
-                .color(TEXT_MID),
-        );
-        ui.add_space(18.0);
+        if let Some(ref t) = self.toast {
+            if t.created.elapsed() > Duration::from_secs(4) {
+                self.toast = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
 
-        let gap = 14.0;
-        let col_w = ((ui.available_width() - gap) / 2.0).max(260.0);
-        let card_h = 152.0;
-        let mut picked: Option<UiControlMode> = None;
-
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-
-            // Card 1: Control inside Meta Horizon Link (Recommended)
-            ui.allocate_ui_with_layout(
-                Vec2::new(col_w, card_h),
-                Layout::top_down(Align::LEFT),
-                |ui| {
-                    ui.set_width(col_w);
-                    egui::Frame::new()
-                        .fill(BG_DECK)
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x2c, 0x45, 0x5c)))
-                        .corner_radius(CornerRadius::same(11))
-                        .inner_margin(egui::Margin::symmetric(18, 16))
-                        .show(ui, |ui| {
-                            let inner_w = (col_w - 36.0).max(200.0);
-                            ui.set_width(inner_w);
-                            ui.set_min_height(card_h - 32.0);
-
-                            ui.horizontal(|ui| {
-                                paint_accent_bar(ui, CH_HZ);
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new("Meta Horizon Link")
-                                        .size(14.5)
-                                        .strong()
-                                        .color(TEXT_HI),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    paint_pill_tag(ui, "RECOMMENDED", CH_HZ);
-                                });
-                            });
-                            ui.add_space(24.0);
-                            ui.vertical_centered(|ui| {
-                                ui.label(
-                                    RichText::new("Minimal app. Settings live inside Link.")
-                                        .size(12.0)
-                                        .color(TEXT_MID),
-                                );
-                            });
-                            ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                                if accent_btn(
-                                    ui,
-                                    "Use Meta Horizon Link",
-                                    inner_w,
-                                    true,
-                                    CH_HZ,
-                                    CH_HZ_INK,
-                                )
-                                .clicked()
-                                {
-                                    picked = Some(UiControlMode::MetaLink);
-                                }
-                            });
-                        });
-                },
-            );
-
-            ui.add_space(gap);
-
-            // Card 2: Control inside UnLinked App
-            ui.allocate_ui_with_layout(
-                Vec2::new(col_w, card_h),
-                Layout::top_down(Align::LEFT),
-                |ui| {
-                    ui.set_width(col_w);
-                    egui::Frame::new()
-                        .fill(BG_DECK)
-                        .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                        .corner_radius(CornerRadius::same(11))
-                        .inner_margin(egui::Margin::symmetric(18, 16))
-                        .show(ui, |ui| {
-                            let inner_w = (col_w - 36.0).max(200.0);
-                            ui.set_width(inner_w);
-                            ui.set_min_height(card_h - 32.0);
-
-                            ui.horizontal(|ui| {
-                                paint_accent_bar(ui, CH_STREAM);
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new("UnLinked App")
-                                        .size(14.5)
-                                        .strong()
-                                        .color(TEXT_HI),
-                                );
-                            });
-                            ui.add_space(24.0);
-                            ui.vertical_centered(|ui| {
-                                ui.label(
-                                    RichText::new("All controls live inside this app.")
-                                        .size(12.0)
-                                        .color(TEXT_MID),
-                                );
-                            });
-                            ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                                if secondary_btn(ui, "Use UnLinked App", inner_w, true, false)
-                                    .clicked()
-                                {
-                                    picked = Some(UiControlMode::UnLinkedApp);
-                                }
-                            });
-                        });
-                },
-            );
-        });
-
-        if let Some(choice) = picked {
-            self.switch_ui_mode(ctx, choice);
+        if animating {
+            ctx.request_repaint();
         }
     }
 
-    // --- VIEW 1: 3-Column Headset Showcase Picker ---
-    fn render_picker(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if let Some(ref tex) = self.icon_tex {
-                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(22.0)));
-                ui.add_space(6.0);
+    fn trigger_ripple(&mut self, id: egui::Id, resp: &egui::Response) {
+        if resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                self.ripple = Some(Ripple {
+                    id,
+                    pos,
+                    start: Instant::now(),
+                });
             }
+        }
+    }
+
+    fn paint_ripple(&self, ui: &egui::Ui, id: egui::Id, rect: Rect, radius: u8, col: Color32) {
+        if let Some(ref r) = self.ripple {
+            if r.id == id {
+                let age = r.start.elapsed().as_secs_f32();
+                if age < 0.48 {
+                    let p = age / 0.48;
+                    let max_r = rect.width().max(rect.height()) * 0.95;
+                    let rad = 10.0 + max_r * m3_decel(p);
+                    let al = (1.0 - p).powf(1.4) * 0.24;
+                    let clip = ui.clip_rect().intersect(rect);
+                    let painter = ui.painter().with_clip_rect(clip);
+                    painter.circle_filled(r.pos, rad, with_alpha(col, al));
+                    let _ = radius;
+                }
+            }
+        }
+    }
+
+    // --- Material 3 Navigation Rail ---
+    fn render_rail(&mut self, ui: &mut egui::Ui) {
+        let rail_rect = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(rail_rect, CornerRadius::ZERO, MD_SURF_LOW);
+
+        let rx = rail_rect.center().x;
+        let top = rail_rect.top();
+        let bot = rail_rect.bottom();
+
+        // App Logo
+        let logo_rect = Rect::from_center_size(Pos2::new(rx, top + 40.0), Vec2::splat(42.0));
+        ui.painter()
+            .rect_filled(logo_rect, CornerRadius::same(13), MD_SURF_HI);
+        if let Some(ref tex) = self.icon_tex {
+            ui.painter().image(
+                tex.id(),
+                logo_rect.shrink(6.0),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+
+        let item_ys = [top + 114.0, top + 190.0, top + 266.0, bot - 58.0];
+        let tabs = [
+            (NavTab::Devices, "Devices"),
+            (NavTab::Updates, "Updates"),
+            (NavTab::Credits, "Credits"),
+            (NavTab::Options, "Options"),
+        ];
+
+        // Animated sliding pill!
+        let anim_u = m3_spring(self.rail_pill_at.elapsed().as_secs_f32() / 0.36);
+        let y_from = item_ys[self.rail_pill_from_idx];
+        let y_to = item_ys[self.active_tab.index()];
+        let pill_y = lerp(y_from, y_to, anim_u);
+        let pill_rect = Rect::from_center_size(Pos2::new(rx, pill_y), Vec2::new(56.0, 32.0));
+        ui.painter()
+            .rect_filled(pill_rect, CornerRadius::same(16), MD_PRIM_CTR);
+
+        let has_update = self
+            .update_info
+            .as_ref()
+            .is_some_and(|u| u.update_available);
+
+        for (i, (tab, label)) in tabs.iter().enumerate() {
+            let cy = item_ys[i];
+            let hit = Rect::from_center_size(Pos2::new(rx, cy + 8.0), Vec2::new(74.0, 62.0));
+            let resp = ui.interact(hit, ui.make_persistent_id(("m3_rail", i)), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                if self.active_tab != *tab {
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(Pos2::new(rx, cy), Vec2::new(56.0, 32.0)),
+                        CornerRadius::same(16),
+                        with_alpha(MD_TEXT, 0.07),
+                    );
+                }
+            }
+            let is_on = self.active_tab == *tab;
+            let col = if is_on { MD_ON_PCTR } else { MD_TEXT_VAR };
+            let p = ui.painter();
+            match tab {
+                NavTab::Devices => {
+                    p.rect_stroke(
+                        Rect::from_center_size(Pos2::new(rx, cy), Vec2::new(20.0, 12.0)),
+                        CornerRadius::same(4),
+                        Stroke::new(1.8_f32, col),
+                        egui::StrokeKind::Inside,
+                    );
+                    p.circle_filled(Pos2::new(rx, cy), 2.5, col);
+                }
+                NavTab::Updates => {
+                    p.line_segment([Pos2::new(rx, cy - 7.0), Pos2::new(rx, cy + 4.0)], Stroke::new(1.8_f32, col));
+                    p.line_segment([Pos2::new(rx - 5.0, cy), Pos2::new(rx, cy + 5.0)], Stroke::new(1.8_f32, col));
+                    p.line_segment([Pos2::new(rx + 5.0, cy), Pos2::new(rx, cy + 5.0)], Stroke::new(1.8_f32, col));
+                    p.line_segment([Pos2::new(rx - 7.0, cy + 8.0), Pos2::new(rx + 7.0, cy + 8.0)], Stroke::new(1.8_f32, col));
+                    if has_update && self.active_tab != NavTab::Updates {
+                        p.circle_filled(Pos2::new(rx + 16.0, cy - 9.0), 4.0, MD_BADGE_RED);
+                    }
+                }
+                NavTab::Credits => {
+                    let mut pts = Vec::with_capacity(10);
+                    for k in 0..10 {
+                        let ang = -std::f32::consts::FRAC_PI_2 + (k as f32) * std::f32::consts::PI / 5.0;
+                        let r = if k % 2 == 0 { 8.5 } else { 4.0 };
+                        pts.push(Pos2::new(rx + ang.cos() * r, cy + ang.sin() * r));
+                    }
+                    if is_on {
+                        p.add(Shape::convex_polygon(pts, col, Stroke::NONE));
+                    } else {
+                        pts.push(pts[0]);
+                        p.add(Shape::line(pts, Stroke::new(1.5_f32, col)));
+                    }
+                }
+                NavTab::Options => {
+                    for dy in [-5.0_f32, 0.0, 5.0] {
+                        p.line_segment([Pos2::new(rx - 8.0, cy + dy), Pos2::new(rx + 8.0, cy + dy)], Stroke::new(1.7_f32, col));
+                    }
+                    p.circle_filled(Pos2::new(rx - 3.0, cy - 5.0), 2.6, col);
+                    p.circle_filled(Pos2::new(rx + 3.0, cy), 2.6, col);
+                    p.circle_filled(Pos2::new(rx - 2.0, cy + 5.0), 2.6, col);
+                }
+            }
+
+            p.text(
+                Pos2::new(rx, cy + 27.0),
+                egui::Align2::CENTER_CENTER,
+                *label,
+                FontId::proportional(10.5),
+                if is_on { MD_TEXT } else { MD_TEXT_VAR },
+            );
+
+            if resp.clicked() {
+                self.switch_tab(*tab);
+            }
+        }
+    }
+
+    // --- Screen 1: Devices (clean, NO redundant bottom bar!) ---
+    fn render_devices_home(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        // Header: UnLinked + live USB status chip
+        ui.horizontal(|ui| {
             ui.label(
                 RichText::new(APP_TITLE)
-                    .size(16.0)
+                    .size(28.0)
                     .strong()
-                    .color(TEXT_HI),
+                    .color(MD_TEXT),
             );
-            ui.add_space(6.0);
-            ui.label(RichText::new(APP_VERSION).size(10.5).color(TEXT_LO));
-
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let lbl = if self.busy == BusyKind::Refreshing {
-                    "Checking..."
-                } else {
-                    "Refresh"
+                let (bg, fg, txt) = match self.status.as_ref().map(|s| &s.adb) {
+                    None => (MD_SURF_HI, MD_TEXT_VAR, "Checking USB...".to_string()),
+                    Some(a) if !a.adb_found => (MD_WARN_CTR, MD_ON_WCTR, "ADB missing".to_string()),
+                    Some(a) if a.connected && a.supported => (
+                        MD_TERT_CTR,
+                        MD_ON_TCTR,
+                        format!("{} · USB", a.device_name.as_deref().unwrap_or("Headset")),
+                    ),
+                    Some(a) if a.connected => (MD_ERR_CTR, MD_ON_ECTR, "Unsupported USB".to_string()),
+                    Some(_) => (MD_SURF_HI, MD_TEXT_VAR, "No USB headset".to_string()),
                 };
-                if ghost_btn(ui, lbl, !self.is_busy()).clicked() {
+                if m3_status_chip(ui, &txt, bg, fg).clicked() {
                     self.spawn_refresh_status(ctx);
                 }
-                ui.add_space(8.0);
-                self.render_control_mode_menu(ctx, ui);
-                ui.add_space(10.0);
-                let (dot, txt) = match self.status.as_ref().map(|s| &s.adb) {
-                    None => (DOT_IDLE, "Checking USB"),
-                    Some(a) if a.connected && a.supported => (DOT_OK, "Headset connected"),
-                    Some(a) if a.connected => (DOT_ERR, "Unsupported device"),
-                    Some(_) => (DOT_IDLE, "No USB headset"),
-                };
-                ui.label(RichText::new(txt).size(11.0).color(TEXT_LO));
-                ui.add_space(4.0);
-                paint_dot(ui, dot);
             });
         });
 
-        ui.add_space(20.0);
-        ui.label(
-            RichText::new("Select your headset")
-                .size(20.0)
-                .strong()
-                .color(TEXT_HI),
-        );
-        ui.add_space(3.0);
-        ui.label(
-            RichText::new("Unlock refresh rates, tune Link bitrate & ASW, and adjust controller prediction.")
-                .size(12.0)
-                .color(TEXT_MID),
-        );
-        ui.add_space(18.0);
+        ui.add_space(26.0);
 
         let detected_mode = self.status.as_ref().and_then(|st| {
             if st.adb.connected && st.adb.supported {
@@ -983,2949 +1233,1337 @@ impl UnLinkedApp {
             }
         });
 
-        let gap = 14.0;
-        let col_w = ((ui.available_width() - gap * 2.0) / 3.0).max(170.0);
-        let tile_h = 256.0;
+        let gap = 18.0;
+        let card_w = ((ui.available_width() - gap * 2.0) / 3.0).max(190.0);
+        let card_h = (ui.available_height() - 16.0).clamp(320.0, 420.0);
 
-        let items: [(TargetMode, &str, &str, &str, Color32); 3] = [
-            (TargetMode::Quest1, "Quest 1", "90 - 104 Hz", "Needs root + boot patch", CH_PRED),
-            (TargetMode::QuestPro, "Quest Pro", "100 - 180 Hz", "Needs root + OC module", CH_STREAM),
-            (TargetMode::Quest3, "Quest 3", "144 - 240 Hz", "No root required", CH_HZ),
+        let items: [(TargetMode, &str, &str, &str); 3] = [
+            (TargetMode::Quest1, "Quest 1", "72 · 90 · 104 Hz", "Root + boot.img"),
+            (TargetMode::QuestPro, "Quest Pro", "72 – 180 Hz", "Root + OC"),
+            (TargetMode::Quest3, "Quest 3", "144 – 240 Hz", "No root"),
         ];
+
+        let mut picked: Option<TargetMode> = None;
+        let elapsed = self.app_start_at.elapsed().as_secs_f32();
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            for (mode, title, hz_label, note, tint) in items {
+            for (idx, (mode, title, hz, note)) in items.iter().enumerate() {
+                let st_t = ((elapsed - idx as f32 * 0.07) / 0.5).clamp(0.0, 1.0);
+                let rise = (1.0 - m3_spring(st_t)) * 28.0;
+                let selected = detected_mode == Some(*mode);
                 let installed = self
                     .status
                     .as_ref()
-                    .is_some_and(|st| st.is_mode_installed(mode));
-                let detected = detected_mode == Some(mode);
-                let tex = self.headset_tex(mode);
-                if headset_showcase_tile(
-                    ui,
-                    Vec2::new(col_w, tile_h),
-                    tex,
-                    title,
-                    hz_label,
-                    note,
-                    tint,
-                    installed,
-                    detected,
-                ) {
-                    self.selected_mode = Some(mode);
-                    self.q3_advanced_open = false;
-                    self.toast = None;
-                    if mode == TargetMode::Quest3 && matches!(ensure_forced_five_slices(), Ok(true)) {
-                        self.forced_slices_upgraded = true;
-                        self.pending_service_restart = true;
-                    }
-                    self.resize_for_view(ctx, Some(mode), self.show_diagnostics);
+                    .is_some_and(|st| st.is_mode_installed(*mode));
+
+                let (base_rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+                let hovered = resp.hovered();
+                if hovered {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+
+                let lift = if hovered { -5.0 } else { 0.0 };
+                let rect = base_rect.translate(Vec2::new(0.0, rise + lift));
+                let fill = if selected {
+                    if hovered { MD_PRIM_CTR_HI } else { MD_PRIM_CTR }
+                } else if hovered {
+                    MD_SURF_HI
+                } else {
+                    MD_SURF
+                };
+                let p = ui.painter();
+                p.rect_filled(rect, CornerRadius::same(26), fill);
+
+                // Image well
+                let well = Rect::from_min_max(
+                    Pos2::new(rect.left() + 14.0, rect.top() + 14.0),
+                    Pos2::new(rect.right() - 14.0, rect.top() + card_h * 0.58),
+                );
+                p.rect_filled(
+                    well,
+                    CornerRadius::same(20),
+                    if selected { MD_PRIM_CTR_HI } else { MD_SURF_HI },
+                );
+                if let Some(tex) = self.headset_tex(*mode) {
+                    let ts = tex.size_vec2();
+                    let sc = ((well.width() - 30.0) / ts.x).min((well.height() - 28.0) / ts.y);
+                    let ds = ts * sc;
+                    p.image(
+                        tex.id(),
+                        Rect::from_center_size(well.center(), ds),
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+
+                if installed {
+                    let badge = Rect::from_min_size(
+                        Pos2::new(rect.right() - 82.0, rect.top() + 24.0),
+                        Vec2::new(58.0, 22.0),
+                    );
+                    p.rect_filled(badge, CornerRadius::same(11), MD_TERT_CTR);
+                    p.text(
+                        badge.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Active",
+                        FontId::proportional(10.5),
+                        MD_ON_TCTR,
+                    );
+                }
+
+                p.text(
+                    Pos2::new(rect.center().x, well.bottom() + 36.0),
+                    egui::Align2::CENTER_CENTER,
+                    *title,
+                    FontId::proportional(20.0),
+                    if selected { MD_ON_PCTR } else { MD_TEXT },
+                );
+
+                let hz_pill = Rect::from_center_size(
+                    Pos2::new(rect.center().x, well.bottom() + 72.0),
+                    Vec2::new(136.0, 28.0),
+                );
+                p.rect_filled(
+                    hz_pill,
+                    CornerRadius::same(14),
+                    if selected { MD_PRIMARY } else { MD_SURF_MAX },
+                );
+                p.text(
+                    hz_pill.center(),
+                    egui::Align2::CENTER_CENTER,
+                    *hz,
+                    FontId::proportional(12.0),
+                    if selected { MD_ON_PRIM } else { MD_TEXT_VAR },
+                );
+
+                p.text(
+                    Pos2::new(rect.center().x, well.bottom() + 112.0),
+                    egui::Align2::CENTER_CENTER,
+                    *note,
+                    FontId::proportional(11.5),
+                    if selected { MD_ON_PCTR } else { MD_TEXT_VAR },
+                );
+
+                let rid = ui.make_persistent_id(("m3_card", idx));
+                self.trigger_ripple(rid, &resp);
+                self.paint_ripple(ui, rid, rect, 26, MD_PRIMARY);
+
+                if resp.clicked() {
+                    picked = Some(*mode);
                 }
             }
         });
+
+        if let Some(m) = picked {
+            self.select_headset(ctx, m);
+        }
     }
 
-    // --- VIEW 2: Quest 3 Clean Main View / Advanced Submenu OR Original Simple Quest 1 / Quest Pro View ---
-    fn render_studio(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, mode: TargetMode) {
-        if mode != TargetMode::Quest3 {
-            self.render_legacy_view(ctx, ui, mode);
+    // --- Screen 2: Quest 3 Automated Wizard (NO manual clicking through steps!) ---
+    fn render_quest3_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        if self.q3_show_in_app_panel {
+            self.poll_prediction_telemetry(ctx);
+            self.render_q3_in_app_controls(ctx, ui);
             return;
         }
-        self.poll_prediction_telemetry(ctx);
 
-        if self.ui_mode == Some(UiControlMode::MetaLink) {
-            self.render_q3_minimal_view(ctx, ui);
-            return;
-        }
-
-        if self.q3_advanced_open {
-            self.render_q3_advanced_view(ctx, ui);
-            return;
-        }
-
-        // Top nav bar (pure ASCII '<' — zero tofu boxes)
+        // Top nav
         ui.horizontal(|ui| {
-            if link_btn(ui, "< Headsets", !self.is_busy(), TEXT_MID, TEXT_HI).clicked() {
+            if m3_text_btn(ui, "‹  Devices", MD_TEXT_VAR).clicked() {
                 self.selected_mode = None;
-                self.q3_advanced_open = false;
-                self.toast = None;
-                self.resize_for_view(ctx, None, self.show_diagnostics);
-            }
-            ui.add_space(10.0);
-            self.render_control_mode_menu(ctx, ui);
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{} Hz", self.pred_active_hz))
-                        .size(11.0)
-                        .strong()
-                        .color(if self.pred_active_hz > Q3_SAFE_HZ_CEILING {
-                            ACCENT_AMBER
-                        } else {
-                            CH_HZ
-                        }),
-                );
-                ui.label(RichText::new("Target:").size(11.0).color(TEXT_LO));
-                ui.add_space(12.0);
-
-                let (svc_dot, svc_lbl) = match &self.status {
-                    None => (DOT_IDLE, "OVRService"),
-                    Some(s) if s.ovr_service == "RUNNING" => (DOT_OK, "OVRService"),
-                    Some(_) => (DOT_ERR, "OVRService stopped"),
-                };
-                ui.label(RichText::new(svc_lbl).size(11.0).color(TEXT_MID));
-                ui.add_space(4.0);
-                paint_dot(ui, svc_dot);
-                ui.add_space(12.0);
-
-                let (usb_dot, usb_lbl) = match self.status.as_ref().map(|s| &s.adb) {
-                    None => (DOT_IDLE, "USB"),
-                    Some(a) if a.connected && a.supported => (DOT_OK, "USB ready"),
-                    Some(a) if a.connected => (DOT_ERR, "USB mismatch"),
-                    Some(_) => (DOT_IDLE, "No USB"),
-                };
-                ui.label(RichText::new(usb_lbl).size(11.0).color(TEXT_MID));
-                ui.add_space(4.0);
-                paint_dot(ui, usb_dot);
-            });
-        });
-
-        ui.add_space(10.0);
-        paint_hairline(ui);
-        ui.add_space(14.0);
-
-        let total_w = ui.available_width();
-        let left_w = 228.0;
-        let col_gap = 20.0;
-        let right_w = (total_w - left_w - col_gap).max(460.0);
-
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-
-            ui.allocate_ui_with_layout(
-                Vec2::new(left_w, 340.0),
-                Layout::top_down(Align::LEFT),
-                |ui| {
-                    ui.set_width(left_w);
-                    self.render_q3_hero_rail(ctx, ui, left_w);
-                },
-            );
-
-            ui.add_space(col_gap);
-
-            ui.allocate_ui_with_layout(
-                Vec2::new(right_w, 340.0),
-                Layout::top_down(Align::LEFT),
-                |ui| {
-                    ui.set_width(right_w);
-                    self.render_q3_setup_panel(ctx, ui, right_w);
-                    ui.add_space(12.0);
-                    self.render_refresh_rate_panel(ctx, ui, mode, right_w);
-                    ui.add_space(12.0);
-                    self.render_q3_advanced_launcher(ctx, ui, right_w);
-                },
-            );
-        });
-    }
-
-    // --- Quest 3 Minimal View (when controlling directly inside Meta Horizon Link) ---
-    fn render_q3_minimal_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if link_btn(ui, "< Headsets", !self.is_busy(), TEXT_MID, TEXT_HI).clicked() {
-                self.selected_mode = None;
-                self.show_q1_stock_prompt = false;
-                self.toast = None;
-                self.resize_for_view(ctx, None, self.show_diagnostics);
+                self.q3_auto_started_for_visit = false;
+                self.q3_auto_error = None;
+                self.tab_switch_at = Instant::now();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.render_control_mode_menu(ctx, ui);
-                ui.add_space(8.0);
-                ui.label(RichText::new("Meta Quest 3").size(11.0).color(CH_HZ));
-            });
-        });
-
-        ui.add_space(10.0);
-        paint_hairline(ui);
-        ui.add_space(12.0);
-
-        let full_w = ui.available_width();
-        let img_rect = ui.allocate_space(Vec2::new(full_w, 128.0)).1;
-        paint_oval_shadow(ui, Pos2::new(img_rect.center().x, img_rect.bottom() - 8.0), 70.0, 8.0);
-        if let Some(tex) = self.headset_tex(TargetMode::Quest3) {
-            let max_s = Vec2::new(210.0, 118.0);
-            let ts = tex.size_vec2();
-            let scale = (max_s.x / ts.x).min(max_s.y / ts.y);
-            let draw_size = ts * scale;
-            let draw_rect =
-                Rect::from_center_size(img_rect.center() - Vec2::new(0.0, 5.0), draw_size);
-            ui.painter().image(
-                tex.id(),
-                draw_rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-
-        let installed = self
-            .status
-            .as_ref()
-            .is_some_and(|s| s.is_mode_installed(TargetMode::Quest3));
-        let svc_running = self
-            .status
-            .as_ref()
-            .is_some_and(|s| s.ovr_service == "RUNNING");
-        let gate = evaluate_install_gate_for_mode(
-            self.status.as_ref().map(|s| &s.adb),
-            Some(TargetMode::Quest3),
-        );
-
-        ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new("Meta Quest 3")
-                    .size(18.0)
-                    .strong()
-                    .color(TEXT_HI),
-            );
-            ui.label(
-                RichText::new("144 - 240 Hz + Custom  |  No root required")
-                    .size(11.5)
-                    .color(CH_HZ),
-            );
-            ui.add_space(4.0);
-            let status_txt = format!(
-                "{}  |  {}  |  Target {} Hz",
-                if installed { "Patch installed" } else { "Not installed" },
-                if svc_running { "OVRService running" } else { "OVRService stopped" },
-                self.pred_active_hz
-            );
-            ui.label(
-                RichText::new(status_txt)
-                    .size(10.5)
-                    .color(if installed && svc_running { DOT_OK } else { TEXT_MID }),
-            );
-        });
-
-        ui.add_space(12.0);
-
-        let can_act = !self.is_busy();
-        if let BusyKind::Action { ref label } = self.busy {
-            secondary_btn(ui, label, full_w, false, true);
-        } else if installed {
-            if hero_btn(
-                ui,
-                "Uninstall Meta Quest 3 Patch",
-                full_w,
-                40.0,
-                can_act,
-                BTN_UNINSTALL_BG,
-                BTN_UNINSTALL_HOVER,
-                BTN_UNINSTALL_BORDER,
-                BTN_UNINSTALL_INK,
-            )
-            .clicked()
-            {
-                self.spawn_action(ctx, "Uninstall Patch", "Uninstalling...", move |asar, adb| {
-                    remove_patch_for_target(asar, adb, Some(TargetMode::Quest3), true)
-                });
-            }
-        } else {
-            let btn = hero_btn(
-                ui,
-                "Install Meta Quest 3 Patch",
-                full_w,
-                40.0,
-                can_act && gate.allowed,
-                BTN_INSTALL_BG,
-                BTN_INSTALL_HOVER,
-                BTN_INSTALL_BORDER,
-                BTN_INSTALL_INK,
-            );
-            let btn = if !gate.allowed && !gate.reason.is_empty() {
-                btn.on_disabled_hover_text(&gate.reason)
-            } else {
-                btn
-            };
-            if btn.clicked() {
-                self.spawn_action(ctx, "Install Patch", "Installing...", move |asar, adb| {
-                    install_patch_for_target(asar, adb, Some(TargetMode::Quest3), false, true)
-                });
-            }
-        }
-
-        ui.add_space(10.0);
-
-        // High-Hz Mode compact deck
-        let (high_hz_on, hz_dot, hz_state_txt, hz_state_col, watcher_running) =
-            match self.status.as_ref().map(|s| &s.hook) {
-                None => (false, DOT_IDLE, "Checking", TEXT_LO, false),
-                Some(h) if h.hook_loaded == Some(true) => {
-                    (true, DOT_OK, "Active", DOT_OK, h.watcher_running)
-                }
-                Some(h) if !h.ovr_running => {
-                    (false, DOT_IDLE, "Link closed", TEXT_LO, h.watcher_running)
-                }
-                Some(h) => (false, DOT_WARN, "Not enabled", ACCENT_AMBER, h.watcher_running),
-            };
-
-        let mut do_enable = false;
-        let mut do_watch = false;
-        let mut do_stop_watch = false;
-
-        deck_frame().show(ui, |ui| {
-            let inner_w = (full_w - 32.0).max(200.0);
-            ui.set_width(inner_w);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width((inner_w - 178.0).max(160.0));
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("High-Hz Mode").size(12.0).strong().color(TEXT_HI));
-                        ui.add_space(6.0);
-                        paint_dot(ui, hz_dot);
-                        ui.add_space(3.0);
-                        ui.label(RichText::new(hz_state_txt).size(10.5).color(hz_state_col));
-                    });
-                    ui.label(
-                        RichText::new("Unlocks >120 Hz & keeps prediction active.")
-                            .size(10.0)
-                            .color(TEXT_LO),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if high_hz_on {
-                        if watcher_running {
-                            if secondary_btn(ui, "Stop Auto-Enable", 148.0, can_act, false).clicked() {
-                                do_stop_watch = true;
-                            }
-                        } else if compact_btn(ui, "Keep Active", 148.0, can_act).clicked() {
-                            do_watch = true;
-                        }
-                    } else if accent_btn(
-                        ui,
-                        "Enable High-Hz Mode",
-                        152.0,
-                        can_act,
-                        ACCENT_AMBER,
-                        CH_HZ_INK,
-                    )
-                    .clicked()
-                    {
-                        do_enable = true;
+                if self.ui_mode == UiControlMode::UnLinkedApp {
+                    if m3_tonal_pill_btn(ui, "In-App Controls", MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
+                        self.q3_show_in_app_panel = true;
                     }
-                });
+                }
             });
         });
 
-        if do_enable {
-            self.spawn_action(ctx, "High-Hz Mode", "Enabling...", |_, _| inject_hook_action());
-        } else if do_stop_watch {
-            self.spawn_action(ctx, "Auto-Enable", "Stopping...", |_, _| stop_watcher_action());
-        } else if do_watch {
-            self.spawn_action(ctx, "Auto-Enable", "Starting...", |_, _| start_watcher_action());
-        }
-
-        ui.add_space(10.0);
-
-        // Pointer to Meta Horizon Link built-in controls
-        deck_frame().show(ui, |ui| {
-            let inner_w = (full_w - 32.0).max(200.0);
-            ui.set_width(inner_w);
-            ui.horizontal(|ui| {
-                paint_accent_bar(ui, CH_HZ);
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Control Inside Meta Horizon Link")
-                        .size(12.0)
-                        .strong()
-                        .color(TEXT_HI),
-                );
-            });
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("Open Devices -> Meta Quest 3 -> Graphics Preferences in Link.")
-                    .size(10.5)
-                    .color(TEXT_MID),
-            );
-        });
-
-        ui.add_space(10.0);
-
-        // Compact USB status row
-        let adb_found = self.status.as_ref().is_none_or(|s| s.adb.adb_found);
-        let usb_connected = self.status.as_ref().is_some_and(|s| s.adb.connected);
-        let mut do_dl_adb_q3 = false;
-        deck_frame().show(ui, |ui| {
-            let inner_w = (full_w - 32.0).max(200.0);
-            ui.set_width(inner_w);
-            ui.horizontal(|ui| {
-                paint_dot(
-                    ui,
-                    if usb_connected {
-                        DOT_OK
-                    } else if !adb_found {
-                        DOT_WARN
-                    } else {
-                        DOT_IDLE
-                    },
-                );
-                ui.add_space(5.0);
-                ui.label(
-                    RichText::new(if usb_connected {
-                        "Quest 3 USB ready (auto display scaling >207 Hz)"
-                    } else if !adb_found {
-                        "ADB missing — click Download ADB to install official platform-tools"
-                    } else {
-                        "Connect Quest 3 via USB (ADB) to push >120 Hz settings"
-                    })
-                    .size(10.5)
-                    .color(if usb_connected { TEXT_HI } else { TEXT_MID }),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if !adb_found {
-                        if link_btn(ui, "Download ADB", can_act, CH_HZ, TEXT_HI).clicked() {
-                            do_dl_adb_q3 = true;
-                        }
-                    } else if link_btn(ui, "Refresh", can_act, TEXT_LO, TEXT_HI).clicked() {
-                        self.spawn_refresh_status(ctx);
-                    }
-                });
-            });
-        });
-        if do_dl_adb_q3 {
-            self.spawn_action(ctx, "Download ADB", "Downloading ADB...", |_, _| {
-                download_adb_action()
-            });
-        }
-    }
-
-    // --- Quest 3 Dedicated "Advanced" Submenu (Resolution, Stream Quality, ASW, Controller Prediction) ---
-    fn render_q3_advanced_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        ui.add_space(12.0);
+        // Compact Hero Header
         ui.horizontal(|ui| {
-            if link_btn(ui, "< Meta Quest 3", !self.is_busy(), TEXT_MID, TEXT_HI).clicked() {
-                self.q3_advanced_open = false;
-                self.toast = None;
-                self.resize_for_view(ctx, Some(TargetMode::Quest3), self.show_diagnostics);
+            if let Some(tex) = self.headset_tex(TargetMode::Quest3) {
+                let ts = tex.size_vec2();
+                let sc = (82.0 / ts.x).min(58.0 / ts.y);
+                ui.add(egui::Image::new(tex).fit_to_exact_size(ts * sc));
+                ui.add_space(14.0);
             }
-
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Advanced Settings")
-                    .size(12.0)
-                    .strong()
-                    .color(TEXT_HI),
-            );
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{} Hz", self.pred_active_hz))
-                        .size(11.0)
-                        .strong()
-                        .color(if self.pred_active_hz > Q3_SAFE_HZ_CEILING {
-                            ACCENT_AMBER
-                        } else {
-                            CH_HZ
-                        }),
-                );
-                ui.label(RichText::new("Target:").size(11.0).color(TEXT_LO));
-                ui.add_space(12.0);
-
-                let (svc_dot, svc_lbl) = match &self.status {
-                    None => (DOT_IDLE, "OVRService"),
-                    Some(s) if s.ovr_service == "RUNNING" => (DOT_OK, "OVRService"),
-                    Some(_) => (DOT_ERR, "OVRService stopped"),
-                };
-                ui.label(RichText::new(svc_lbl).size(11.0).color(TEXT_MID));
-                ui.add_space(4.0);
-                paint_dot(ui, svc_dot);
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Meta Quest 3").size(26.0).strong().color(MD_TEXT));
+                ui.label(RichText::new("144 – 240 Hz · No root").size(12.5).color(MD_TEXT_VAR));
             });
         });
 
-        ui.add_space(10.0);
-        paint_hairline(ui);
-        ui.add_space(12.0);
+        ui.add_space(26.0);
 
-        let full_w = ui.available_width().max(520.0);
-        self.render_stream_quality_panel(ctx, ui, full_w);
-        ui.add_space(12.0);
-        self.render_prediction_panel(ui, full_w);
-    }
-
-    // --- Quest 3 Clean Left Hero Rail (Cutout + USB status) ---
-    fn render_q3_hero_rail(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, width: f32) {
-        let img_rect = ui.allocate_space(Vec2::new(width, 154.0)).1;
-        let shadow_center = Pos2::new(img_rect.center().x, img_rect.bottom() - 10.0);
-        paint_oval_shadow(ui, shadow_center, 74.0, 9.0);
-        if let Some(tex) = self.headset_tex(TargetMode::Quest3) {
-            let max_s = Vec2::new(width - 12.0, 140.0);
-            let ts = tex.size_vec2();
-            let scale = (max_s.x / ts.x).min(max_s.y / ts.y);
-            let draw_size = ts * scale;
-            let draw_rect =
-                Rect::from_center_size(img_rect.center() - Vec2::new(0.0, 6.0), draw_size);
-            ui.painter().image(
-                tex.id(),
-                draw_rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-
-        ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new(TargetMode::Quest3.display_name())
-                    .size(16.5)
-                    .strong()
-                    .color(TEXT_HI),
-            );
-            ui.label(RichText::new("144 - 240 Hz + Custom").size(11.5).color(CH_HZ));
-        });
-
-        ui.add_space(16.0);
-        paint_hairline(ui);
-        ui.add_space(12.0);
-
-        let can_act = !self.is_busy();
-        let usb_connected = self.status.as_ref().is_some_and(|s| s.adb.connected);
-        ui.horizontal(|ui| {
-            paint_dot(ui, if usb_connected { DOT_OK } else { DOT_IDLE });
-            ui.add_space(5.0);
-            ui.label(
-                RichText::new(if usb_connected {
-                    "Quest 3 USB ready"
+        // Stepper (1 — 2 — 3)
+        let active_idx = match self.q3_auto_stage {
+            Q3AutoStage::Idle | Q3AutoStage::RunningPatch => 0,
+            Q3AutoStage::RunningHook => 1,
+            Q3AutoStage::Done => 2,
+            Q3AutoStage::Failed => {
+                if self.status.as_ref().is_some_and(|s| s.is_mode_installed(TargetMode::Quest3)) {
+                    1
                 } else {
-                    "USB not connected"
-                })
-                .size(11.0)
-                .color(if usb_connected { TEXT_HI } else { TEXT_MID }),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if link_btn(ui, "Refresh", can_act, TEXT_LO, TEXT_HI).clicked() {
-                    self.spawn_refresh_status(ctx);
+                    0
                 }
-            });
-        });
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(if usb_connected {
-                "Display scaling switches automatically above 207 Hz."
-            } else {
-                "Plug in via USB with Debugging enabled to push >120 Hz settings to Quest 3."
-            })
-            .size(10.0)
-            .color(TEXT_LO),
-        );
-    }
-
-    // --- Quest 3 Clean Setup Card (Link App Patch + High-Hz Mode) ---
-    fn render_q3_setup_panel(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, width: f32) {
-        let installed = self
-            .status
-            .as_ref()
-            .is_some_and(|s| s.is_mode_installed(TargetMode::Quest3));
-        let gate = evaluate_install_gate_for_mode(
-            self.status.as_ref().map(|s| &s.adb),
-            Some(TargetMode::Quest3),
-        );
-        let (high_hz_on, hz_dot, hz_state_txt, hz_state_col, watcher_running) =
-            match self.status.as_ref().map(|s| &s.hook) {
-                None => (false, DOT_IDLE, "Checking", TEXT_LO, false),
-                Some(h) if h.hook_loaded == Some(true) => {
-                    (true, DOT_OK, "Active", DOT_OK, h.watcher_running)
-                }
-                Some(h) if !h.ovr_running => {
-                    (false, DOT_IDLE, "Link closed", TEXT_LO, h.watcher_running)
-                }
-                Some(h) => (false, DOT_WARN, "Not enabled", ACCENT_AMBER, h.watcher_running),
-            };
-        let can_act = !self.is_busy();
-
-        let mut do_install = false;
-        let mut do_uninstall = false;
-        let mut do_enable = false;
-        let mut do_watch = false;
-        let mut do_stop_watch = false;
-
-        deck_frame().show(ui, |ui| {
-            let inner_w = (width - 32.0).max(200.0);
-            ui.set_width(inner_w);
-
-            // Row 1: Link App Patch
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width((inner_w - 175.0).max(160.0));
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Link App Patch")
-                                .size(12.5)
-                                .strong()
-                                .color(TEXT_HI),
-                        );
-                        ui.add_space(6.0);
-                        paint_dot(ui, if installed { DOT_OK } else { DOT_IDLE });
-                        ui.add_space(3.0);
-                        ui.label(
-                            RichText::new(if installed { "Installed" } else { "Not installed" })
-                                .size(10.5)
-                                .color(if installed { DOT_OK } else { TEXT_LO }),
-                        );
-                    });
-                    ui.label(
-                        RichText::new("Adds extra Hz options inside Link > Graphics Preferences too.")
-                            .size(10.2)
-                            .color(TEXT_LO),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let BusyKind::Action { ref label } = self.busy {
-                        secondary_btn(ui, label, 152.0, false, true);
-                    } else if installed {
-                        if hero_btn(
-                            ui,
-                            "Uninstall Patch",
-                            152.0,
-                            32.0,
-                            can_act,
-                            BTN_UNINSTALL_BG,
-                            BTN_UNINSTALL_HOVER,
-                            BTN_UNINSTALL_BORDER,
-                            BTN_UNINSTALL_INK,
-                        )
-                        .clicked()
-                        {
-                            do_uninstall = true;
-                        }
-                    } else {
-                        let btn = hero_btn(
-                            ui,
-                            "Install Patch",
-                            152.0,
-                            32.0,
-                            can_act && gate.allowed,
-                            BTN_INSTALL_BG,
-                            BTN_INSTALL_HOVER,
-                            BTN_INSTALL_BORDER,
-                            BTN_INSTALL_INK,
-                        );
-                        let btn = if !gate.allowed && !gate.reason.is_empty() {
-                            btn.on_disabled_hover_text(&gate.reason)
-                        } else {
-                            btn
-                        };
-                        if btn.clicked() {
-                            do_install = true;
-                        }
-                    }
-                });
-            });
-
-            ui.add_space(9.0);
-            paint_hairline(ui);
-            ui.add_space(9.0);
-
-            // Row 2: High-Hz Mode
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width((inner_w - 262.0).max(160.0));
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("High-Hz Mode")
-                                .size(12.5)
-                                .strong()
-                                .color(TEXT_HI),
-                        );
-                        ui.add_space(6.0);
-                        paint_dot(ui, hz_dot);
-                        ui.add_space(3.0);
-                        ui.label(RichText::new(hz_state_txt).size(10.5).color(hz_state_col));
-                    });
-                    ui.label(
-                        RichText::new("Unlocks >120 Hz. Use Keep Active across restarts.")
-                            .size(10.2)
-                            .color(TEXT_LO),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if high_hz_on {
-                        if watcher_running {
-                            if secondary_btn(ui, "Stop Auto-Enable", 152.0, can_act, false).clicked() {
-                                do_stop_watch = true;
-                            }
-                        } else if compact_btn(ui, "Keep Active", 152.0, can_act).clicked() {
-                            do_watch = true;
-                        }
-                    } else {
-                        if accent_btn(
-                            ui,
-                            "Enable High-Hz Mode",
-                            152.0,
-                            can_act,
-                            ACCENT_AMBER,
-                            CH_HZ_INK,
-                        )
-                        .clicked()
-                        {
-                            do_enable = true;
-                        }
-                        ui.add_space(6.0);
-                        if watcher_running {
-                            if compact_btn(ui, "Stop Watch", 86.0, can_act).clicked() {
-                                do_stop_watch = true;
-                            }
-                        } else if compact_btn(ui, "Keep Active", 86.0, can_act).clicked() {
-                            do_watch = true;
-                        }
-                    }
-                });
-            });
-        });
-
-        if do_install {
-            self.spawn_action(ctx, "Install Patch", "Installing...", move |asar, adb| {
-                install_patch_for_target(asar, adb, Some(TargetMode::Quest3), false, true)
-            });
-        } else if do_uninstall {
-            self.spawn_action(ctx, "Uninstall Patch", "Uninstalling...", move |asar, adb| {
-                remove_patch_for_target(asar, adb, Some(TargetMode::Quest3), true)
-            });
-        } else if do_enable {
-            self.spawn_action(ctx, "High-Hz Mode", "Enabling...", |_, _| inject_hook_action());
-        } else if do_stop_watch {
-            self.spawn_action(ctx, "Auto-Enable", "Stopping...", |_, _| stop_watcher_action());
-        } else if do_watch {
-            self.spawn_action(ctx, "Auto-Enable", "Starting...", |_, _| start_watcher_action());
-        }
-    }
-
-    // --- Quest 3 Compact "Advanced Settings >" Launcher Card ---
-    fn render_q3_advanced_launcher(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, width: f32) {
-        let mut open_adv = false;
-        let res_txt = if self.app_width_auto {
-            "Res Auto".to_string()
-        } else {
-            format!("{}x{}", self.app_width, quest3_render_height_for_width(self.app_width))
+            }
         };
-        let enc_txt = match self.encode_width_opt {
-            None => "Encode Auto".to_string(),
-            Some(w) => format!("Encode {w}"),
-        };
-        let asw_txt = if self.asw_enabled { "ASW On" } else { "ASW Off" };
-        let pred_txt = match self.pred_cfg.preset {
-            PredPreset::Off => "Pred native/default".to_string(),
-            PredPreset::Custom => format!("Pred {:+.1}ms", self.pred_cfg.custom_offset_ms),
-            p => format!("Pred {}", p.label()),
-        };
-        let summary = format!(
-            "{res_txt}  |  {enc_txt}  |  {} Mbps H.264  |  {asw_txt}  |  {pred_txt}",
-            self.bitrate_mbps
-        );
+        self.paint_stepper(ui, active_idx, self.q3_auto_stage == Q3AutoStage::Done);
 
-        deck_frame().show(ui, |ui| {
-            let inner_w = (width - 32.0).max(200.0);
-            ui.set_width(inner_w);
+        ui.add_space(22.0);
 
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width((inner_w - 170.0).max(160.0));
-                    ui.horizontal(|ui| {
-                        paint_accent_bar(ui, CH_STREAM);
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new("Advanced Settings")
-                                .size(13.0)
-                                .strong()
-                                .color(TEXT_HI),
-                        );
-                        if self.pending_service_restart {
-                            ui.add_space(6.0);
-                            paint_pill_tag(ui, "RESTART TO APPLY", ACCENT_AMBER);
-                        }
-                    });
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(
-                            "Rendering Resolution, Encode Width, Bitrate, Async Spacewarp & Controller Prediction.",
-                        )
-                        .size(10.5)
-                        .color(TEXT_MID),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(summary).size(10.0).color(TEXT_LO));
-                });
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if secondary_btn(ui, "Advanced >", 136.0, !self.is_busy(), false).clicked() {
-                        open_adv = true;
-                    }
-                });
-            });
-        });
-
-        if open_adv {
-            self.q3_advanced_open = true;
-            self.toast = None;
-            self.resize_for_view(ctx, Some(TargetMode::Quest3), self.show_diagnostics);
-        }
-    }
-
-    // --- Clean Original View for Meta Quest 1 & Quest Pro (no Quest 3-specific panels) ---
-    fn render_legacy_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, mode: TargetMode) {
+        // Single focused automatic wizard card
+        let card_w = (ui.available_width() - 80.0).max(400.0);
+        let pad_x = ((ui.available_width() - card_w) * 0.5).max(0.0);
         ui.horizontal(|ui| {
-            if link_btn(ui, "< Headsets", !self.is_busy(), TEXT_MID, TEXT_HI).clicked() {
-                self.selected_mode = None;
-                self.show_q1_stock_prompt = false;
-                self.toast = None;
-                self.resize_for_view(ctx, None, self.show_diagnostics);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(mode.display_name())
-                        .size(11.0)
-                        .color(if mode == TargetMode::QuestPro { CH_STREAM } else { CH_PRED }),
-                );
-            });
-        });
-
-        ui.add_space(10.0);
-        paint_hairline(ui);
-        ui.add_space(14.0);
-
-        let full_w = ui.available_width();
-        let img_rect = ui.allocate_space(Vec2::new(full_w, 128.0)).1;
-        paint_oval_shadow(ui, Pos2::new(img_rect.center().x, img_rect.bottom() - 8.0), 70.0, 8.0);
-        if let Some(tex) = self.headset_tex(mode) {
-            let max_s = Vec2::new(220.0, 120.0);
-            let ts = tex.size_vec2();
-            let scale = (max_s.x / ts.x).min(max_s.y / ts.y);
-            let draw_rect = Rect::from_center_size(img_rect.center() - Vec2::new(0.0, 6.0), ts * scale);
-            ui.painter().image(
-                tex.id(),
-                draw_rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-
-        let (patch_dot, patch_text) = match &self.status {
-            None => (DOT_IDLE, "Checking..."),
-            Some(st) if st.is_mode_installed(mode) => (DOT_OK, "Patch installed"),
-            Some(_) => (DOT_IDLE, "Patch not installed"),
-        };
-        let (svc_dot, svc_text) = match &self.status {
-            None => (DOT_IDLE, "OVRService..."),
-            Some(st) if st.ovr_service == "RUNNING" => (DOT_OK, "OVRService running"),
-            Some(_) => (DOT_ERR, "OVRService stopped"),
-        };
-
-        ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new(mode.display_name())
-                    .size(18.0)
-                    .strong()
-                    .color(TEXT_HI),
-            );
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let lead = ((full_w - 230.0) * 0.5).max(0.0);
-                ui.add_space(lead);
-                paint_dot(ui, patch_dot);
-                ui.label(RichText::new(patch_text).size(11.0).color(TEXT_MID));
-                ui.add_space(10.0);
-                paint_dot(ui, svc_dot);
-                ui.label(RichText::new(svc_text).size(11.0).color(TEXT_MID));
-            });
-        });
-
-        ui.add_space(16.0);
-
-        let installed = self.status.as_ref().is_some_and(|s| s.is_mode_installed(mode));
-        let gate = evaluate_install_gate_for_mode(self.status.as_ref().map(|s| &s.adb), Some(mode));
-        let can_act = !self.is_busy();
-
-        if let BusyKind::Action { ref label } = self.busy {
-            secondary_btn(ui, label, full_w, false, true);
-        } else if installed {
-            if hero_btn(
-                ui,
-                &format!("Uninstall {} Patch", mode.display_name()),
-                full_w,
-                40.0,
-                can_act,
-                BTN_UNINSTALL_BG,
-                BTN_UNINSTALL_HOVER,
-                BTN_UNINSTALL_BORDER,
-                BTN_UNINSTALL_INK,
-            )
-            .clicked()
-            {
-                self.spawn_action(ctx, "Uninstall Patch", "Uninstalling...", move |asar, adb| {
-                    remove_patch_for_target(asar, adb, Some(mode), true)
-                });
-            }
-        } else if mode == TargetMode::Quest1 {
-            let is_stock = self.status.as_ref().is_some_and(|s| {
-                s.adb.connected
-                    && (s.adb.q1_boot_kind == Quest1BootKind::Stock
-                        || s.adb.retimed_boot_detected == Some(false))
-            });
-            let (bg, hover, border) = if is_stock {
-                (ACCENT_AMBER_BG, Color32::from_rgb(0x2b, 0x22, 0x15), ACCENT_AMBER)
-            } else {
-                (BTN_INSTALL_BG, BTN_INSTALL_HOVER, BTN_INSTALL_BORDER)
+            ui.add_space(pad_x);
+            let card_bg = match self.q3_auto_stage {
+                Q3AutoStage::Done => MD_TERT_CTR,
+                Q3AutoStage::Failed => MD_ERR_CTR,
+                _ => MD_SURF_HI,
             };
-            if hero_btn(
-                ui,
-                "Install Meta Quest 1 Patch",
-                full_w,
-                40.0,
-                can_act,
-                bg,
-                hover,
-                border,
-                if is_stock { TEXT_HI } else { BTN_INSTALL_INK },
-            )
-            .clicked()
-            {
-                self.q1_prompt_error = None;
-                self.show_q1_stock_prompt = true;
-            }
-        } else {
-            let btn = hero_btn(
-                ui,
-                &format!("Install {} Patch", mode.display_name()),
-                full_w,
-                40.0,
-                can_act && gate.allowed,
-                BTN_INSTALL_BG,
-                BTN_INSTALL_HOVER,
-                BTN_INSTALL_BORDER,
-                BTN_INSTALL_INK,
-            );
-            let btn = if !gate.allowed && !gate.reason.is_empty() {
-                btn.on_disabled_hover_text(&gate.reason)
-            } else {
-                btn
-            };
-            if btn.clicked() {
-                self.spawn_action(ctx, "Install Patch", "Installing...", move |asar, adb| {
-                    install_patch_for_target(asar, adb, Some(mode), false, true)
-                });
-            }
-        }
-
-        ui.add_space(6.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new("Select your refresh rate inside Meta Horizon Link > Devices > Graphics Preferences")
-                    .size(11.0)
-                    .color(TEXT_LO),
-            );
-        });
-
-        ui.add_space(14.0);
-        deck_frame().show(ui, |ui| {
-            let inner_w = (full_w - 32.0).max(200.0);
-            ui.set_width(inner_w);
-            self.render_legacy_usb_status(ctx, ui, mode, inner_w);
-        });
-
-        if self.status.as_ref().is_some_and(|s| s.hook.watcher_running) {
-            ui.add_space(10.0);
-            let mut stop_now = false;
-            deck_frame().show(ui, |ui| {
-                ui.set_width((full_w - 32.0).max(200.0));
-                ui.horizontal(|ui| {
-                    paint_dot(ui, DOT_OK);
-                    ui.label(RichText::new("Auto-enable watcher is running").size(11.0).color(TEXT_MID));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if compact_btn(ui, "Stop", 64.0, can_act).clicked() {
-                            stop_now = true;
-                        }
-                    });
-                });
-            });
-            if stop_now {
-                self.spawn_action(ctx, "Auto-Enable", "Stopping...", |_, _| stop_watcher_action());
-            }
-        }
-    }
-
-    fn render_legacy_usb_status(
-        &mut self,
-        ctx: &egui::Context,
-        ui: &mut egui::Ui,
-        mode: TargetMode,
-        width: f32,
-    ) {
-        let can_act = !self.is_busy();
-        let mut do_refresh = false;
-        let mut do_install_mod = false;
-        let mut do_dl_adb = false;
-
-        let (dot, state_txt, desc, show_mod_btn, ext_url, show_dl_adb): (Color32, &str, String, bool, Option<(&str, &str)>, bool) =
-            match self.status.as_ref().map(|s| &s.adb) {
-                None => (DOT_IDLE, "Checking", "Looking for USB headset...".to_string(), false, None, false),
-                Some(a) if !a.adb_found => (
-                    DOT_WARN,
-                    "ADB missing",
-                    "Official Android platform-tools (adb.exe) not found.".to_string(),
-                    false,
-                    None,
-                    true,
-                ),
-                Some(a) if !a.connected => (
-                    DOT_WARN,
-                    "No USB",
-                    "Plug in via USB with Debugging enabled to verify timing module.".to_string(),
-                    false,
-                    None,
-                    false,
-                ),
-                Some(a) if !a.supported => (
-                    DOT_ERR,
-                    "Unsupported",
-                    "Only Quest 1, Quest Pro, and Quest 3 are supported.".to_string(),
-                    false,
-                    None,
-                    false,
-                ),
-                Some(a)
-                    if mode == TargetMode::Quest1
-                        && (a.q1_boot_kind == Quest1BootKind::Stock
-                            || a.retimed_boot_detected == Some(false)) =>
-                {
-                    (
-                        DOT_WARN,
-                        "Stock (72 Hz)",
-                        format!(
-                            "Stock boot image detected. Follow the guide in {Q1_DISCORD_CHANNEL} on Discord to flash the 90/104 Hz boot image."
-                        ),
-                        false,
-                        Some(("Open Discord", Q1_DISCORD_URL)),
-                        false,
-                    )
-                }
-                Some(a)
-                    if mode == TargetMode::QuestPro
-                        && a.oc_module.is_none()
-                        && a.panel_max_fps.unwrap_or(90) <= 90 =>
-                {
-                    (
-                        DOT_WARN,
-                        "Stock 90 Hz",
-                        "Requires CreoleVR display overclock in Magisk first.".to_string(),
-                        false,
-                        Some(("Open OC Repo", QPRO_OC_URL)),
-                        false,
-                    )
-                }
-                Some(a) if a.timing_module_pending_reboot => (
-                    DOT_WARN,
-                    "Reboot needed",
-                    if mode == TargetMode::Quest1
-                        && matches!(a.q1_boot_kind, Quest1BootKind::Hz90 | Quest1BootKind::Hz104)
-                    {
-                        format!(
-                            "Boot: {}. Reboot your headset to activate the timing module.",
-                            a.q1_boot_kind.label()
-                        )
-                    } else {
-                        "Reboot your headset to activate the timing module.".to_string()
-                    },
-                    false,
-                    None,
-                    false,
-                ),
-                Some(a) if a.timing_module_installed == Some(false) => (
-                    DOT_WARN,
-                    "Module missing",
-                    if mode == TargetMode::Quest1
-                        && matches!(a.q1_boot_kind, Quest1BootKind::Hz90 | Quest1BootKind::Hz104)
-                    {
-                        format!(
-                            "Boot: {}. Install the headset timing module before using higher Hz.",
-                            a.q1_boot_kind.label()
-                        )
-                    } else {
-                        "Install the headset timing module before using higher Hz.".to_string()
-                    },
-                    true,
-                    None,
-                    false,
-                ),
-                Some(a) if mode == TargetMode::Quest1 && a.q1_boot_kind == Quest1BootKind::Hz104 => (
-                    DOT_OK,
-                    "104 Hz boot",
-                    "104 Hz retimed boot image detected over USB.".to_string(),
-                    false,
-                    None,
-                    false,
-                ),
-                Some(a) if mode == TargetMode::Quest1 && a.q1_boot_kind == Quest1BootKind::Hz90 => (
-                    DOT_OK,
-                    "90 Hz boot",
-                    "90 Hz retimed boot image detected over USB.".to_string(),
-                    false,
-                    None,
-                    false,
-                ),
-                Some(_) => (
-                    DOT_OK,
-                    "Ready",
-                    "Headset connected and ready over USB.".to_string(),
-                    false,
-                    None,
-                    false,
-                ),
-            };
-
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Headset Setup")
-                    .size(12.0)
-                    .strong()
-                    .color(TEXT_HI),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(state_txt).size(10.5).color(TEXT_MID));
-                ui.add_space(4.0);
-                paint_dot(ui, dot);
-            });
-        });
-        ui.add_space(3.0);
-        ui.label(RichText::new(desc).size(10.5).color(TEXT_LO));
-        ui.add_space(8.0);
-
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if show_dl_adb {
-                if compact_btn(ui, "Download ADB", (width - 8.0) * 0.6, can_act).clicked() {
-                    do_dl_adb = true;
-                }
-                if compact_btn(ui, "Refresh", (width - 8.0) * 0.4, can_act).clicked() {
-                    do_refresh = true;
-                }
-            } else if show_mod_btn {
-                if compact_btn(ui, "Install Module", (width - 8.0) * 0.6, can_act).clicked() {
-                    do_install_mod = true;
-                }
-                if compact_btn(ui, "Refresh", (width - 8.0) * 0.4, can_act).clicked() {
-                    do_refresh = true;
-                }
-            } else if let Some((btn_txt, url)) = ext_url {
-                if compact_btn(ui, btn_txt, (width - 8.0) * 0.6, true).clicked() {
-                    open_url_in_browser(url);
-                }
-                if compact_btn(ui, "Refresh", (width - 8.0) * 0.4, can_act).clicked() {
-                    do_refresh = true;
-                }
-            } else if compact_btn(ui, "Refresh USB", width, can_act).clicked() {
-                do_refresh = true;
-            }
-        });
-
-        if do_dl_adb {
-            self.spawn_action(ctx, "Download ADB", "Downloading ADB...", |_, _| {
-                download_adb_action()
-            });
-        } else if do_refresh {
-            self.spawn_refresh_status(ctx);
-        } else if do_install_mod {
-            self.spawn_action(ctx, "Timing Module", "Installing...", |_, adb| {
-                install_headset_timing_module(adb)
-            });
-        }
-    }
-
-    // --- RIGHT PANEL 1 (TOP): Headset Refresh Rate ---
-    fn render_refresh_rate_panel(
-        &mut self,
-        ctx: &egui::Context,
-        ui: &mut egui::Ui,
-        mode: TargetMode,
-        width: f32,
-    ) {
-        let high_hz_unlocked = mode != TargetMode::Quest3
-            || self
-                .status
-                .as_ref()
-                .is_some_and(|s| s.hook.hook_loaded == Some(true));
-        let can_act = !self.is_busy();
-
-        let rates: &[u32] = match mode {
-            TargetMode::Quest1 => &[72, 90, 104],
-            TargetMode::QuestPro => &[72, 90, 100, 110, 120, 144, 165, 180],
-            TargetMode::Quest3 => &[72, 90, 120, 144, 165, 170, 200, 240],
-        };
-
-        let mut selected_hz: Option<u32> = None;
-
-        deck_frame().show(ui, |ui| {
-            let inner_w = (width - 32.0).max(200.0);
-            ui.set_width(inner_w);
-
-            section_header(
-                ui,
-                CH_HZ,
-                "Headset Refresh Rate",
-                &format!("{} Hz", self.pred_active_hz),
-                if mode == TargetMode::Quest3 && self.pred_active_hz > Q3_SAFE_HZ_CEILING {
-                    ACCENT_AMBER
-                } else {
-                    CH_HZ
-                },
-            );
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(if mode == TargetMode::Quest3 {
-                    "Target Link display refresh rate (reconnects Link briefly). Recommended ceiling on Quest 3's XR2 Gen 2 decoder: 144-165 Hz (~170 Hz max before ghosting)."
-                } else {
-                    "Target display refresh rate for Meta Horizon Link. Switching Hz reconnects Link briefly."
-                })
-                .size(10.8)
-                .color(TEXT_MID),
-            );
-
-            if mode == TargetMode::Quest3 && !high_hz_unlocked {
-                ui.add_space(8.0);
-                egui::Frame::new()
-                    .fill(ACCENT_AMBER_BG)
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x4a, 0x37, 0x20)))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(egui::Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.set_width(inner_w - 22.0);
-                        ui.horizontal(|ui| {
-                            paint_dot(ui, ACCENT_AMBER);
-                            ui.label(
-                                RichText::new("Enable High-Hz Mode on the left first to unlock rates above 120 Hz.")
-                                    .size(11.0)
-                                    .color(ACCENT_AMBER),
-                            );
-                        });
-                    });
-            }
-
-            ui.add_space(10.0);
-
-            // Segmented Hz bar + compact custom Hz input (Quest 3)
-            let show_custom = mode == TargetMode::Quest3;
-            let custom_area_w = if show_custom { 112.0 } else { 0.0 };
-            let bar_w = (inner_w - custom_area_w - if show_custom { 8.0 } else { 0.0 }).max(200.0);
-
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                egui::Frame::new()
-                    .fill(BG_TRACK)
-                    .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(egui::Margin::same(3))
-                    .show(ui, |ui| {
-                        let avail = bar_w - 6.0;
-                        ui.set_width(avail);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            let seg_w = (avail - (rates.len() as f32 - 1.0) * 2.0) / rates.len() as f32;
-                            for &hz in rates {
-                                let enabled = can_act && (hz <= 120 || high_hz_unlocked);
-                                let is_sel = self.pred_active_hz == hz;
-                                let chip_fill = if mode == TargetMode::Quest3 && hz > Q3_SAFE_HZ_CEILING {
-                                    ACCENT_AMBER
-                                } else {
-                                    CH_HZ
-                                };
-                                let label = format!("{hz}");
-                                let resp = segmented_chip(ui, &label, seg_w, is_sel, enabled, chip_fill, CH_HZ_INK);
-                                let resp = if !enabled && hz > 120 && !high_hz_unlocked {
-                                    resp.on_disabled_hover_text("Enable High-Hz Mode on the left first.")
-                                } else if mode == TargetMode::Quest3 && hz > Q3_MAX_GHOST_FREE_HZ {
-                                    resp.on_hover_text("Above ~170 Hz: Quest 3's XR2 Gen 2 decoder might not keep up, which may cause stuttering or ghosting. 165 Hz is generally smoother.")
-                                } else if mode == TargetMode::Quest3 && hz > Q3_SAFE_HZ_CEILING {
-                                    resp.on_hover_text("Near Quest 3's ~170 Hz decoder limit: may stutter or ghost. Pair with 3104 Encode Width, or use 165 Hz for smoothest results.")
-                                } else {
-                                    resp
-                                };
-                                if resp.clicked() && enabled {
-                                    selected_hz = Some(hz);
-                                }
+            egui::Frame::new()
+                .fill(card_bg)
+                .corner_radius(CornerRadius::same(28))
+                .inner_margin(egui::Margin::symmetric(32, 30))
+                .show(ui, |ui| {
+                    ui.set_width(card_w - 64.0);
+                    ui.vertical_centered(|ui| {
+                        let age = self.q3_stage_changed_at.elapsed().as_secs_f32();
+                        match self.q3_auto_stage {
+                            Q3AutoStage::Idle | Q3AutoStage::RunningPatch => {
+                                ui.label(RichText::new("Step 1 of 3").size(12.0).strong().color(MD_PRIMARY));
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("Patching Meta Horizon Link").size(24.0).strong().color(MD_TEXT));
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("Applying patch automatically...").size(13.0).color(MD_TEXT_VAR));
+                                ui.add_space(22.0);
+                                self.paint_indeterminate_wave(ui, 260.0, MD_PRIMARY, age);
                             }
-                        });
-                    });
-
-                if show_custom {
-                    let custom_enabled = can_act && high_hz_unlocked;
-                    ui.add_enabled_ui(custom_enabled, |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.custom_hz_input)
-                                .desired_width(48.0)
-                                .hint_text("Hz"),
-                        );
-                        if compact_btn(ui, "Set", 48.0, custom_enabled).clicked() {
-                            if let Ok(parsed) = self.custom_hz_input.trim().parse::<u32>() {
-                                if (60..=240).contains(&parsed) {
-                                    selected_hz = Some(parsed);
-                                } else {
-                                    self.toast = Some(ToastNotice {
-                                        ok: false,
-                                        title: "Invalid Hz".to_string(),
-                                        detail: "Enter a refresh rate between 60 and 240 Hz.".to_string(),
+                            Q3AutoStage::RunningHook => {
+                                ui.label(RichText::new("Step 2 of 3").size(12.0).strong().color(MD_PRIMARY));
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("Enabling High-Hz Mode").size(24.0).strong().color(MD_TEXT));
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("Starting timing hook automatically...").size(13.0).color(MD_TEXT_VAR));
+                                ui.add_space(22.0);
+                                self.paint_indeterminate_wave(ui, 260.0, MD_PRIMARY, age);
+                            }
+                            Q3AutoStage::Done => {
+                                ui.label(RichText::new("Step 3 of 3").size(12.0).strong().color(MD_ON_TCTR));
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("You're all set").size(26.0).strong().color(MD_ON_TCTR));
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("Open Meta Horizon Link → Devices → Quest 3 → Graphics")
+                                        .size(13.5)
+                                        .color(MD_ON_TCTR),
+                                );
+                                ui.add_space(22.0);
+                                let mut remove_now = false;
+                                let mut restart_now = false;
+                                ui.horizontal(|ui| {
+                                    ui.add_space(((ui.available_width() - 252.0) * 0.5).max(0.0));
+                                    if m3_tonal_pill_btn(ui, "Restart Link", MD_ON_TCTR, MD_TERT_CTR, !self.is_busy()).clicked() {
+                                        restart_now = true;
+                                    }
+                                    ui.add_space(10.0);
+                                    if m3_tonal_pill_btn(ui, "Remove Patch", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                                        remove_now = true;
+                                    }
+                                });
+                                if restart_now {
+                                    self.spawn_action(ctx, "Restart Link", "Restarting...", |_, _| {
+                                        restart_link_service_action()
+                                    });
+                                } else if remove_now {
+                                    self.spawn_action(ctx, "Uninstall Patch", "Removing...", |asar, adb| {
+                                        remove_patch_for_target(asar, adb, Some(TargetMode::Quest3), true)
                                     });
                                 }
                             }
+                            Q3AutoStage::Failed => {
+                                ui.label(RichText::new("Action needed").size(12.0).strong().color(MD_ON_ECTR));
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("Setup couldn't finish").size(23.0).strong().color(MD_ON_ECTR));
+                                ui.add_space(8.0);
+                                let err = self
+                                    .q3_auto_error
+                                    .as_deref()
+                                    .unwrap_or("Check Diagnostics for details.");
+                                ui.label(RichText::new(err).size(12.5).color(MD_ON_ECTR));
+                                ui.add_space(20.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(((ui.available_width() - 236.0) * 0.5).max(0.0));
+                                    if m3_filled_pill_btn(ui, "Retry", 110.0, !self.is_busy()).clicked() {
+                                        self.q3_auto_started_for_visit = false;
+                                        self.q3_auto_error = None;
+                                        self.maybe_start_q3_auto_setup(ctx);
+                                    }
+                                    ui.add_space(10.0);
+                                    if m3_tonal_pill_btn(ui, "Diagnostics", MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
+                                        self.switch_tab(NavTab::Options);
+                                        self.show_diagnostics_view = true;
+                                    }
+                                });
+                            }
                         }
+                    });
+                });
+        });
+
+        // Subtle ADB helper only if ADB is actually missing
+        if self.status.as_ref().is_some_and(|s| !s.adb.adb_found) {
+            ui.add_space(16.0);
+            ui.vertical_centered(|ui| {
+                if m3_tonal_pill_btn(ui, "Download ADB (platform-tools)", MD_WARN_CTR, MD_ON_WCTR, !self.is_busy()).clicked() {
+                    self.spawn_action(ctx, "Download ADB", "Downloading ADB...", |_, _| {
+                        download_adb_action()
                     });
                 }
             });
-
-            // Quest 3 >165 Hz decoder ceiling warning (explains stuttering/ghosting & offers 1-click return to 165 Hz)
-            if mode == TargetMode::Quest3 && self.pred_active_hz > Q3_SAFE_HZ_CEILING {
-                ui.add_space(8.0);
-                let budget_ms = 1000.0 / (self.pred_active_hz as f64);
-                let is_severe = self.pred_active_hz > Q3_MAX_GHOST_FREE_HZ;
-                let warn_msg = if is_severe {
-                    format!(
-                        "{} Hz ({:.2} ms/frame): decoder may stutter or ghost above ~170 Hz.",
-                        self.pred_active_hz, budget_ms
-                    )
-                } else {
-                    format!(
-                        "{} Hz ({:.2} ms/frame): near Quest 3 decoder limit.",
-                        self.pred_active_hz, budget_ms
-                    )
-                };
-                egui::Frame::new()
-                    .fill(ACCENT_AMBER_BG)
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if is_severe { DOT_ERR } else { Color32::from_rgb(0x5c, 0x43, 0x24) },
-                    ))
-                    .corner_radius(CornerRadius::same(7))
-                    .inner_margin(egui::Margin::symmetric(10, 7))
-                    .show(ui, |ui| {
-                        ui.set_width(inner_w - 22.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(warn_msg)
-                                    .size(10.5)
-                                    .color(if is_severe { Color32::from_rgb(0xf2, 0xb8, 0x80) } else { ACCENT_AMBER }),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if accent_btn(
-                                    ui,
-                                    "Switch to 165 Hz",
-                                    126.0,
-                                    can_act && high_hz_unlocked,
-                                    CH_HZ,
-                                    CH_HZ_INK,
-                                )
-                                .clicked()
-                                {
-                                    selected_hz = Some(Q3_SAFE_HZ_CEILING);
-                                }
-                            });
-                        });
-                    });
-            }
-        });
-
-        if let Some(hz) = selected_hz {
-            let prev_warn = self.pred_active_hz > Q3_SAFE_HZ_CEILING;
-            let next_warn = hz > Q3_SAFE_HZ_CEILING;
-            self.pred_active_hz = hz;
-            self.custom_hz_input = hz.to_string();
-            let _ = pred::sync_for_hz(Some(hz));
-            if mode == TargetMode::Quest3 && !self.q3_advanced_open && prev_warn != next_warn {
-                self.resize_for_view(ctx, Some(mode), self.show_diagnostics);
-            }
-            self.spawn_action(
-                ctx,
-                &format!("Set {hz} Hz"),
-                &format!("Setting {hz} Hz..."),
-                move |_, adb| set_hz_action(hz, adb),
-            );
         }
     }
 
-    // --- RIGHT PANEL 2 (MIDDLE): Resolution, Stream Quality & Spacewarp ---
-    fn render_stream_quality_panel(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, width: f32) {
-        let mut apply_res: Option<Option<u32>> = None;
-        let mut apply_encode: Option<Option<u32>> = None;
-        let mut apply_bitrate = false;
-        let mut toggle_asw: Option<bool> = None;
-        let mut do_restart_link = false;
-        let can_act = !self.is_busy();
-
-        deck_frame().show(ui, |ui| {
-            let inner_w = (width - 32.0).max(200.0);
-            ui.set_width(inner_w);
-
-            // Header with locked H.264 + 5-Slice pill and 1-click Restart Link Service button
-            ui.horizontal(|ui| {
-                paint_accent_bar(ui, CH_STREAM);
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Resolution, Stream Quality & Spacewarp")
-                        .size(13.5)
-                        .strong()
-                        .color(TEXT_HI),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.pending_service_restart {
-                        if accent_btn(ui, "Restart Link to Apply *", 148.0, can_act, ACCENT_AMBER, CH_HZ_INK).clicked() {
-                            do_restart_link = true;
-                        }
-                    } else if compact_btn(ui, "Restart Link Service", 132.0, can_act).clicked() {
-                        do_restart_link = true;
-                    }
-                    ui.add_space(6.0);
-                    paint_pill_tag(ui, "H.264 | 5 SLICES", CH_STREAM);
-                });
-            });
-
-            if self.pending_service_restart {
-                ui.add_space(4.0);
-                let pending_txt = if self.forced_slices_upgraded {
-                    "5-slice H.264 enabled. Restart Link to apply."
-                } else {
-                    "Restart Link to apply changes."
-                };
-                ui.label(RichText::new(pending_txt).size(10.5).color(ACCENT_AMBER));
-            }
-
-            ui.add_space(6.0);
-
-            // --- Rendering Resolution (matches Meta Link slider + Auto + Quest 3 Native 4128x2208) ---
-            let res_badge = if self.app_width_auto {
-                "Auto (Meta default)".to_string()
+    fn paint_stepper(&self, ui: &mut egui::Ui, active_idx: usize, all_done: bool) {
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::hover());
+        let cx = rect.center().x;
+        let cy = rect.center().y;
+        let p = ui.painter();
+        for i in 0..2 {
+            let x0 = cx + (i as f32 - 1.0) * 124.0 + 18.0;
+            let x1 = cx + (i as f32) * 124.0 - 18.0;
+            let done = all_done || i < active_idx;
+            p.line_segment([Pos2::new(x0, cy), Pos2::new(x1, cy)], Stroke::new(4.0_f32, if done { MD_ON_TCTR } else { MD_SURF_MAX }));
+        }
+        for i in 0..3 {
+            let px = cx + (i as f32 - 1.0) * 124.0;
+            let done = all_done || i < active_idx;
+            let now = !all_done && i == active_idx;
+            let fill = if done {
+                MD_TERT_CTR
+            } else if now {
+                MD_PRIMARY
             } else {
-                let h = quest3_render_height_for_width(self.app_width);
-                let mult = (self.app_width as f64) / (Q3_RENDER_WIDTH_NATIVE as f64);
-                format!("{}x{}  ({mult:.1}x)", self.app_width, h)
+                MD_SURF_MAX
             };
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Rendering Resolution")
-                        .size(11.5)
-                        .strong()
-                        .color(TEXT_HI),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(res_badge).size(11.0).color(CH_STREAM));
-                });
-            });
-            ui.add_space(4.0);
-
-            egui::Frame::new()
-                .fill(BG_TRACK)
-                .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(egui::Margin::same(3))
-                .show(ui, |ui| {
-                    let avail = inner_w - 6.0;
-                    ui.set_width(avail);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let seg_w = (avail - (Q3_RES_PRESETS.len() as f32 - 1.0) * 2.0)
-                            / Q3_RES_PRESETS.len() as f32;
-                        for p in Q3_RES_PRESETS {
-                            let is_sel = match p.width {
-                                None => self.app_width_auto,
-                                Some(w) => !self.app_width_auto && self.app_width == w,
-                            };
-                            if segmented_chip(ui, p.label, seg_w, is_sel, true, CH_STREAM, CH_STREAM_INK)
-                                .clicked()
-                            {
-                                match p.width {
-                                    None => {
-                                        self.app_width_auto = true;
-                                        apply_res = Some(None);
-                                    }
-                                    Some(w) => {
-                                        self.app_width_auto = false;
-                                        self.app_width = w;
-                                        apply_res = Some(Some(w));
-                                    }
-                                }
-                            }
-                        }
-                    });
-                });
-
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Res slider").size(11.0).color(TEXT_MID));
-                ui.spacing_mut().slider_width = (inner_w - 275.0).max(180.0);
-                let mut w_val = self.app_width as f32;
-                let resp = ui.add(
-                    egui::Slider::new(
-                        &mut w_val,
-                        Q3_RENDER_WIDTH_MIN as f32..=Q3_RENDER_WIDTH_MAX as f32,
-                    )
-                    .step_by(32.0)
-                    .suffix(" px")
-                    .fixed_decimals(0),
-                );
-                if resp.changed() {
-                    self.app_width_auto = false;
-                    self.app_width = ((w_val.round() as u32 + 16) / 32 * 32)
-                        .clamp(Q3_RENDER_WIDTH_MIN, Q3_RENDER_WIDTH_MAX);
-                }
-                if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
-                    apply_res = Some(Some(self.app_width));
-                }
-                ui.add_space(6.0);
-                if let Some(ref note) = self.res_note {
-                    ui.label(RichText::new(note).size(10.0).color(DOT_OK));
-                } else {
-                    ui.label(
-                        RichText::new("1.0x = 4128x2208")
-                            .size(10.0)
-                            .color(TEXT_LO),
-                    );
-                }
-            });
-
-            ui.add_space(8.0);
-            // Encode Width row
-            let (enc_tag, enc_col) = match self.encode_width_opt {
-                None => ("Default", TEXT_LO),
-                Some(w) if w <= 2800 => ("Fastest", TEXT_LO),
-                Some(w) if w <= 3200 => ("Recommended >144 Hz", CH_STREAM),
-                Some(w) if w <= 3700 => ("Balanced", TEXT_LO),
-                Some(_) => ("Heavy >120 Hz", ACCENT_AMBER),
+            let fg = if done {
+                MD_ON_TCTR
+            } else if now {
+                MD_ON_PRIM
+            } else {
+                MD_TEXT_VAR
             };
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Encode Width").size(11.2).strong().color(TEXT_HI));
-                ui.add_space(6.0);
-                egui::Frame::new()
-                    .fill(BG_TRACK)
-                    .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                    .corner_radius(CornerRadius::same(7))
-                    .inner_margin(egui::Margin::same(2))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            for &(lbl, opt_w) in Q3_ENCODE_PRESETS {
-                                let is_sel = self.encode_width_opt == opt_w;
-                                if segmented_chip(ui, lbl, 58.0, is_sel, true, CH_STREAM, CH_STREAM_INK)
-                                    .clicked()
-                                {
-                                    self.encode_width_opt = opt_w;
-                                    apply_encode = Some(opt_w);
-                                }
-                            }
-                        });
-                    });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(enc_tag).size(10.0).color(enc_col));
-                });
-            });
-
-            ui.add_space(10.0);
-            paint_hairline(ui);
-            ui.add_space(9.0);
-
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Bitrate")
-                        .size(11.5)
-                        .strong()
-                        .color(TEXT_HI),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{} Mbps (max 300)", self.bitrate_mbps))
-                            .size(11.0)
-                            .strong()
-                            .color(CH_STREAM),
-                    );
-                });
-            });
-
-            if self.hevc_was_on || self.bitrate_was_over_cap {
-                ui.add_space(3.0);
-                let warn = if self.bitrate_was_over_cap {
-                    "Bitrate was above 300 Mbps. Pick a preset below."
-                } else {
-                    "HEVC switched back to H.264. Restart Link to apply."
-                };
-                ui.label(RichText::new(warn).size(10.0).color(ACCENT_AMBER));
+            p.circle_filled(Pos2::new(px, cy), 16.0, fill);
+            if done {
+                paint_check(p, Pos2::new(px, cy), 6.0, fg, 2.4);
+            } else {
+                p.text(Pos2::new(px, cy), egui::Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(12.5), fg);
             }
+        }
+    }
 
-            ui.add_space(6.0);
+    fn paint_indeterminate_wave(&self, ui: &mut egui::Ui, width: f32, col: Color32, t: f32) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 16.0), Sense::hover());
+        let cy = rect.center().y;
+        let pts: Vec<Pos2> = (0..=48)
+            .map(|i| {
+                let u = i as f32 / 48.0;
+                let x = rect.left() + u * width;
+                let y = cy + 4.0 * (u * 14.0 - t * 7.5).sin();
+                Pos2::new(x, y)
+            })
+            .collect();
+        ui.painter().add(Shape::line(pts, Stroke::new(3.5_f32, col)));
+    }
 
-            // Bitrate Presets (150 / 200 / 250 / 300 Mbps)
-            egui::Frame::new()
-                .fill(BG_TRACK)
-                .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(egui::Margin::same(3))
-                .show(ui, |ui| {
-                    let avail = inner_w - 6.0;
-                    ui.set_width(avail);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let seg_w = (avail - (BITRATE_PRESETS.len() as f32 - 1.0) * 2.0)
-                            / BITRATE_PRESETS.len() as f32;
-                        for p in BITRATE_PRESETS {
-                            let is_sel = self.bitrate_mbps == p.mbps;
-                            let label = format!("{} - {} Mbps", p.label, p.mbps);
-                            if segmented_chip(ui, &label, seg_w, is_sel, true, CH_STREAM, CH_STREAM_INK).clicked() {
-                                self.bitrate_mbps = p.mbps;
-                                apply_bitrate = true;
-                            }
-                        }
-                    });
-                });
-
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Bitrate").size(11.2).color(TEXT_MID));
-                ui.spacing_mut().slider_width = (inner_w - 235.0).max(180.0);
-                let mut val = self.bitrate_mbps as f32;
-                let resp = ui.add(
-                    egui::Slider::new(&mut val, BITRATE_MIN_MBPS as f32..=BITRATE_MAX_MBPS as f32)
-                        .step_by(10.0)
-                        .suffix(" Mbps")
-                        .fixed_decimals(0),
-                );
-                if resp.changed() {
-                    self.bitrate_mbps = val.round() as u32;
-                }
-                if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
-                    apply_bitrate = true;
-                }
-                if let Some(ref note) = self.bitrate_note {
-                    ui.label(RichText::new(note).size(10.0).color(DOT_OK));
-                }
-            });
-
-            ui.add_space(10.0);
-            paint_hairline(ui);
-            ui.add_space(9.0);
-
-            // Async Spacewarp (ASW) On / Off
-            ui.horizontal(|ui| {
+    // --- Optional In-App Quest 3 Controls (only when user turns on In-App Control UI in Options!) ---
+    fn render_q3_in_app_controls(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if m3_text_btn(ui, "‹  Quest 3 Setup", MD_TEXT_VAR).clicked() {
+                self.q3_show_in_app_panel = false;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new("Async Spacewarp (ASW)")
+                    RichText::new(format!("Target {} Hz", self.pred_active_hz))
                         .size(12.0)
                         .strong()
-                        .color(TEXT_HI),
+                        .color(if self.pred_active_hz > Q3_SAFE_HZ_CEILING {
+                            MD_ON_WCTR
+                        } else {
+                            MD_PRIMARY
+                        }),
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    egui::Frame::new()
-                        .fill(BG_TRACK)
-                        .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                        .corner_radius(CornerRadius::same(7))
-                        .inner_margin(egui::Margin::same(3))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                if segmented_chip(
-                                    ui,
-                                    "Off",
-                                    62.0,
-                                    !self.asw_enabled,
-                                    true,
-                                    CH_STREAM,
-                                    CH_STREAM_INK,
-                                )
-                                .clicked()
-                                {
-                                    toggle_asw = Some(false);
-                                }
-                                if segmented_chip(
-                                    ui,
-                                    "On (Auto)",
-                                    78.0,
-                                    self.asw_enabled,
-                                    true,
-                                    CH_STREAM,
-                                    CH_STREAM_INK,
-                                )
-                                .clicked()
-                                {
-                                    toggle_asw = Some(true);
-                                }
+            });
+        });
+        ui.add_space(12.0);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            // Refresh Rate
+            m3_tonal_card(MD_SURF).show(ui, |ui| {
+                ui.label(RichText::new("Refresh Rate").size(15.0).strong().color(MD_TEXT));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    for hz in [120u32, 144, 165, 200, 207, 240] {
+                        let sel = self.pred_active_hz == hz;
+                        let bg = if sel { MD_PRIMARY } else { MD_SURF_MAX };
+                        let fg = if sel { MD_ON_PRIM } else { MD_TEXT };
+                        if m3_tonal_pill_btn(ui, &format!("{hz} Hz"), bg, fg, !self.is_busy()).clicked() {
+                            self.spawn_action(ctx, "Refresh Rate", "Applying...", move |_, adb| {
+                                set_hz_action(hz, adb)
                             });
-                        });
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.custom_hz_input)
+                            .desired_width(68.0)
+                            .hint_text("165"),
+                    );
+                    if m3_tonal_pill_btn(ui, "Apply Custom Hz", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                        if let Ok(hz) = self.custom_hz_input.trim().parse::<u32>() {
+                            self.spawn_action(ctx, "Custom Hz", "Applying...", move |_, adb| {
+                                set_hz_action(hz, adb)
+                            });
+                        }
+                    }
                 });
             });
+            ui.add_space(10.0);
 
-            if let Some(ref note) = self.asw_note {
-                ui.add_space(3.0);
-                ui.label(RichText::new(note).size(10.0).color(TEXT_LO));
+            // Stream Quality
+            m3_tonal_card(MD_SURF).show(ui, |ui| {
+                ui.label(RichText::new("Stream Quality (H.264 · 5 slices)").size(15.0).strong().color(MD_TEXT));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Render Width:").size(12.0).color(MD_TEXT_VAR));
+                    for (lbl, wopt) in [("Auto", None), ("3104", Some(3104)), ("4128", Some(4128)), ("4864", Some(4864))] {
+                        let sel = (self.app_width_auto && wopt.is_none()) || (!self.app_width_auto && wopt == Some(self.app_width));
+                        if m3_tonal_pill_btn(
+                            ui,
+                            lbl,
+                            if sel { MD_PRIMARY } else { MD_SURF_MAX },
+                            if sel { MD_ON_PRIM } else { MD_TEXT },
+                            !self.is_busy(),
+                        )
+                        .clicked()
+                        {
+                            self.app_width_auto = wopt.is_none();
+                            if let Some(w) = wopt {
+                                self.app_width = w;
+                            }
+                            self.spawn_action(ctx, "Resolution", "Saving...", move |_, _| {
+                                set_render_resolution_action(wopt)
+                            });
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Encode Width:").size(12.0).color(MD_TEXT_VAR));
+                    for (lbl, wopt) in [("Auto", None), ("2784", Some(2784)), ("3104", Some(3104)), ("3664", Some(3664)), ("4096", Some(4096))] {
+                        let sel = self.encode_width_opt == wopt;
+                        if m3_tonal_pill_btn(
+                            ui,
+                            lbl,
+                            if sel { MD_PRIMARY } else { MD_SURF_MAX },
+                            if sel { MD_ON_PRIM } else { MD_TEXT },
+                            !self.is_busy(),
+                        )
+                        .clicked()
+                        {
+                            self.encode_width_opt = wopt;
+                            self.spawn_action(ctx, "Encode Width", "Saving...", move |_, _| {
+                                set_encode_width_action(wopt)
+                            });
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Bitrate:").size(12.0).color(MD_TEXT_VAR));
+                    ui.add(egui::Slider::new(&mut self.bitrate_mbps, BITRATE_MIN_MBPS..=BITRATE_MAX_MBPS).suffix(" Mbps"));
+                    if m3_tonal_pill_btn(ui, "Apply", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                        let b = self.bitrate_mbps;
+                        self.spawn_action(ctx, "Bitrate", "Saving...", move |_, _| {
+                            set_bitrate_action(b)
+                        });
+                    }
+                    let asw_lbl = if self.asw_enabled { "ASW: On" } else { "ASW: Off" };
+                    if m3_tonal_pill_btn(
+                        ui,
+                        asw_lbl,
+                        if self.asw_enabled { MD_WARN_CTR } else { MD_TERT_CTR },
+                        if self.asw_enabled { MD_ON_WCTR } else { MD_ON_TCTR },
+                        !self.is_busy(),
+                    )
+                    .clicked()
+                    {
+                        let next = !self.asw_enabled;
+                        self.asw_enabled = next;
+                        self.spawn_action(ctx, "ASW", "Updating...", move |_, _| {
+                            set_asw_action(next)
+                        });
+                    }
+                });
+                let h = quest3_render_height_for_width(self.app_width);
+                ui.label(RichText::new(format!("Active width preview: {}×{h}", self.app_width)).size(11.0).color(MD_TEXT_VAR));
+            });
+            ui.add_space(10.0);
+
+            // Controller Prediction
+            m3_tonal_card(MD_SURF).show(ui, |ui| {
+                ui.label(RichText::new("Controller Prediction").size(15.0).strong().color(MD_TEXT));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    for (preset, lbl) in [
+                        (PredPreset::Off, "Default"),
+                        (PredPreset::Match72, "72"),
+                        (PredPreset::Match90, "90"),
+                        (PredPreset::Match120, "120"),
+                        (PredPreset::Match144, "144"),
+                    ] {
+                        let sel = self.pred_cfg.preset == preset;
+                        if m3_tonal_pill_btn(
+                            ui,
+                            lbl,
+                            if sel { MD_PRIMARY } else { MD_SURF_MAX },
+                            if sel { MD_ON_PRIM } else { MD_TEXT },
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.pred_cfg.preset = preset;
+                            let _ = pred::save_and_sync_pred_config(&self.pred_cfg, Some(self.pred_active_hz));
+                        }
+                    }
+                    if m3_tonal_pill_btn(ui, "Calibrate", MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
+                        match pred::calibrate_current_hz_from_telemetry() {
+                            Ok((hz, lead_ms, _)) => {
+                                self.pred_cfg = pred::load_pred_config();
+                                self.show_toast(true, format!("Calibrated {hz} Hz ({lead_ms:.2} ms)"));
+                            }
+                            Err(e) => self.show_toast(false, e),
+                        }
+                    }
+                });
+                let eff = pred::compute_effective_pred(&self.pred_cfg, self.pred_active_hz);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Offset: {:+.2} ms", eff.offset_ms)).size(11.5).color(MD_TEXT_VAR));
+                    let mut ov = self.pred_cfg.custom_offset_ms;
+                    if ui.add(egui::Slider::new(&mut ov, MIN_OFFSET_MS..=MAX_OFFSET_MS).suffix(" ms")).changed() {
+                        self.pred_cfg.preset = PredPreset::Custom;
+                        self.pred_cfg.custom_offset_ms = ov;
+                        let _ = pred::save_and_sync_pred_config(&self.pred_cfg, Some(self.pred_active_hz));
+                    }
+                });
+            });
+        });
+    }
+
+    // --- Screen 3: Quest 1 Strict Boot-Image Guard + Quest Pro Setup ---
+    fn render_legacy_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, mode: TargetMode) {
+        ui.horizontal(|ui| {
+            if m3_text_btn(ui, "‹  Devices", MD_TEXT_VAR).clicked() {
+                self.selected_mode = None;
+                self.tab_switch_at = Instant::now();
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if mode == TargetMode::Quest1 {
+                    let (bg, fg, txt) = match self.status.as_ref().map(|s| &s.adb) {
+                        None => (MD_SURF_HI, MD_TEXT_VAR, "Checking...".to_string()),
+                        Some(a) if !a.connected => (MD_SURF_HI, MD_TEXT_VAR, "No USB".to_string()),
+                        Some(a) if a.q1_boot_kind == Quest1BootKind::Hz104 => (MD_TERT_CTR, MD_ON_TCTR, "104 Hz boot.img".to_string()),
+                        Some(a) if a.q1_boot_kind == Quest1BootKind::Hz90 => (MD_WARN_CTR, MD_ON_WCTR, "90 Hz boot.img".to_string()),
+                        Some(a) if a.q1_boot_kind == Quest1BootKind::Stock || a.retimed_boot_detected == Some(false) => {
+                            (MD_ERR_CTR, MD_ON_ECTR, "Stock 72 Hz boot".to_string())
+                        }
+                        Some(_) => (MD_SURF_HI, MD_TEXT_VAR, "Unknown boot".to_string()),
+                    };
+                    m3_status_chip(ui, &txt, bg, fg);
+                }
+            });
         });
 
-        if let Some(res_w) = apply_res {
-            let (ok, msgs) = set_render_resolution_action(res_w);
-            if ok {
-                self.pending_service_restart = true;
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if let Some(tex) = self.headset_tex(mode) {
+                let ts = tex.size_vec2();
+                let sc = (82.0 / ts.x).min(58.0 / ts.y);
+                ui.add(egui::Image::new(tex).fit_to_exact_size(ts * sc));
+                ui.add_space(14.0);
             }
-            self.res_note = Some(if ok { "Restart Link to apply" } else { "Save failed" }.to_string());
-            self.append_log(&msgs);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(mode.display_name()).size(26.0).strong().color(MD_TEXT));
+                let sub = if mode == TargetMode::Quest1 {
+                    "Pick target refresh rate"
+                } else {
+                    "72 – 180 Hz · Requires CreoleVR OC"
+                };
+                ui.label(RichText::new(sub).size(12.5).color(MD_TEXT_VAR));
+            });
+        });
+
+        ui.add_space(22.0);
+
+        let installed = self.status.as_ref().is_some_and(|s| s.is_mode_installed(mode));
+        if installed {
+            m3_tonal_card(MD_TERT_CTR).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(format!("{} patch is active", mode.display_name())).size(17.0).strong().color(MD_ON_TCTR));
+                ui.add_space(4.0);
+                ui.label(RichText::new("Select your refresh rate in Meta Horizon Link → Devices → Graphics Preferences.").size(12.5).color(MD_ON_TCTR));
+                ui.add_space(14.0);
+                if m3_tonal_pill_btn(ui, "Remove Patch", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                    self.spawn_action(ctx, "Uninstall Patch", "Removing...", move |asar, adb| {
+                        remove_patch_for_target(asar, adb, Some(mode), true)
+                    });
+                }
+            });
+            return;
         }
 
-        if let Some(enc_w) = apply_encode {
-            let (ok, msgs) = set_encode_width_action(enc_w);
-            if ok {
-                self.pending_service_restart = true;
-            }
-            self.res_note = Some(if ok { "Restart Link to apply" } else { "Save failed" }.to_string());
-            self.append_log(&msgs);
-        }
-
-        if do_restart_link {
-            self.spawn_action(
-                ctx,
-                "Restart Link Service",
-                "Restarting Link...",
-                |_, _| restart_link_service_action(),
+        if mode == TargetMode::Quest1 {
+            // Sliding M3 Segmented Button: 90 Hz | 104 Hz
+            let seg_w = ui.available_width();
+            let (seg_rect, seg_resp) =
+                ui.allocate_exact_size(Vec2::new(seg_w, 54.0), Sense::click());
+            let sp = ui.painter();
+            sp.rect_filled(seg_rect, CornerRadius::same(27), MD_SURF);
+            sp.rect_stroke(
+                seg_rect,
+                CornerRadius::same(27),
+                Stroke::new(1.5_f32, MD_OUTLINE),
+                egui::StrokeKind::Inside,
             );
-        }
+            let half = (seg_w - 6.0) * 0.5;
+            let pill_x = lerp(seg_rect.left() + 3.0, seg_rect.left() + 3.0 + half, m3_spring(self.q1_seg_anim));
+            let active_pill = Rect::from_min_size(Pos2::new(pill_x, seg_rect.top() + 3.0), Vec2::new(half, 48.0));
+            sp.rect_filled(active_pill, CornerRadius::same(24), MD_SEC_CTR);
 
-        if apply_bitrate {
-            let (ok, msgs) = set_bitrate_action(self.bitrate_mbps);
-            if ok {
-                self.hevc_was_on = false;
-                self.bitrate_was_over_cap = false;
-                self.bitrate_note = Some("Saved (reconnect Link)".to_string());
-                self.append_log(&msgs);
-            } else if let Some(err) = msgs.first() {
-                self.bitrate_note = Some(err.clone());
+            let c90 = Pos2::new(seg_rect.left() + seg_w * 0.25, seg_rect.center().y);
+            let c104 = Pos2::new(seg_rect.left() + seg_w * 0.75, seg_rect.center().y);
+            let is_104 = self.q1_selected_hz == 104;
+            if !is_104 {
+                paint_check(sp, Pos2::new(c90.x - 36.0, c90.y), 5.5, MD_ON_SCTR, 2.2);
+            } else {
+                paint_check(sp, Pos2::new(c104.x - 40.0, c104.y), 5.5, MD_ON_SCTR, 2.2);
             }
-        }
+            sp.text(c90, egui::Align2::CENTER_CENTER, "90 Hz", FontId::proportional(15.5), if !is_104 { MD_ON_SCTR } else { MD_TEXT_VAR });
+            sp.text(c104, egui::Align2::CENTER_CENTER, "104 Hz", FontId::proportional(15.5), if is_104 { MD_ON_SCTR } else { MD_TEXT_VAR });
+            if seg_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if seg_resp.clicked() {
+                if let Some(p) = seg_resp.interact_pointer_pos() {
+                    self.q1_selected_hz = if p.x >= seg_rect.center().x { 104 } else { 90 };
+                }
+            }
 
-        if let Some(en) = toggle_asw {
-            self.asw_enabled = en;
-            let (_ok, msgs) = set_asw_action(en);
-            self.asw_note = msgs.first().cloned();
-            self.append_log(&msgs);
+            ui.add_space(18.0);
+
+            let adb_opt = self.status.as_ref().map(|s| &s.adb);
+            let desired = self.q1_selected_hz;
+            match adb_opt {
+                None => {
+                    m3_tonal_card(MD_SURF).show(ui, |ui| {
+                        ui.label(RichText::new("Checking USB connection...").size(14.0).color(MD_TEXT_VAR));
+                    });
+                }
+                Some(a) if !a.adb_found => {
+                    m3_tonal_card(MD_WARN_CTR).show(ui, |ui| {
+                        ui.label(RichText::new("ADB missing").size(15.0).strong().color(MD_ON_WCTR));
+                        ui.label(RichText::new("Download official Android platform-tools to check your Quest 1 boot.img.").size(12.0).color(MD_ON_WCTR));
+                        ui.add_space(10.0);
+                        if m3_filled_pill_btn(ui, "Download ADB", 160.0, !self.is_busy()).clicked() {
+                            self.spawn_action(ctx, "Download ADB", "Downloading...", |_, _| {
+                                download_adb_action()
+                            });
+                        }
+                    });
+                }
+                Some(a) if !a.connected => {
+                    m3_tonal_card(MD_WARN_CTR).show(ui, |ui| {
+                        ui.label(RichText::new("Connect Quest 1 via USB").size(15.0).strong().color(MD_ON_WCTR));
+                        ui.label(RichText::new("USB Debugging must be on so UnLinked can verify your boot.img before touching Magisk.").size(12.0).color(MD_ON_WCTR));
+                        ui.add_space(10.0);
+                        if m3_tonal_pill_btn(ui, "Re-check USB", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                            self.spawn_refresh_status(ctx);
+                        }
+                    });
+                }
+                Some(a) => match validate_q1_boot_for_target_hz(a, Some(desired)) {
+                    Ok(()) => {
+                        m3_tonal_card(MD_TERT_CTR).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(format!("Matches your {desired} Hz boot.img")).size(16.0).strong().color(MD_ON_TCTR));
+                            ui.label(RichText::new("Safe to install the Meta Link patch and timing module.").size(12.0).color(MD_ON_TCTR));
+                        });
+                        ui.add_space(18.0);
+                        if m3_filled_pill_btn(ui, &format!("Install Quest 1 Patch ({desired} Hz)"), ui.available_width(), !self.is_busy()).clicked() {
+                            self.spawn_action(ctx, "Install Patch", "Installing...", move |asar, adb| {
+                                install_patch_for_target_with_q1_hz(asar, adb, Some(TargetMode::Quest1), Some(desired), false, true)
+                            });
+                        }
+                    }
+                    Err(msg) => {
+                        m3_tonal_card(MD_ERR_CTR).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new("Blocked — boot.img mismatch").size(16.0).strong().color(MD_ON_ECTR));
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(msg).size(12.0).color(MD_ON_ECTR));
+                        });
+                        ui.add_space(16.0);
+                        ui.horizontal(|ui| {
+                            let w = ui.available_width();
+                            if m3_filled_pill_btn(ui, &format!("Open {MONTEREY_CLUB_NAME} Discord"), w - 148.0, true).clicked() {
+                                open_url_in_browser(Q1_DISCORD_URL);
+                            }
+                            ui.add_space(8.0);
+                            if m3_tonal_pill_btn(ui, "Re-check", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                                self.spawn_refresh_status(ctx);
+                            }
+                        });
+                    }
+                },
+            }
+        } else {
+            // Quest Pro
+            let gate = evaluate_install_gate_for_mode(self.status.as_ref().map(|s| &s.adb), Some(mode));
+            if gate.allowed {
+                if m3_filled_pill_btn(ui, "Install Meta Quest Pro Patch", ui.available_width(), !self.is_busy()).clicked() {
+                    self.spawn_action(ctx, "Install Patch", "Installing...", move |asar, adb| {
+                        install_patch_for_target(asar, adb, Some(TargetMode::QuestPro), false, true)
+                    });
+                }
+            } else {
+                m3_tonal_card(MD_ERR_CTR).show(ui, |ui| {
+                    ui.label(RichText::new("Stock 90 Hz Quest Pro detected").size(16.0).strong().color(MD_ON_ECTR));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(&gate.reason).size(12.0).color(MD_ON_ECTR));
+                });
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if m3_filled_pill_btn(ui, "Open CreoleVR OC Repo", 230.0, true).clicked() {
+                        open_url_in_browser(QPRO_OC_URL);
+                    }
+                    ui.add_space(10.0);
+                    if m3_tonal_pill_btn(ui, "Re-check", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                        self.spawn_refresh_status(ctx);
+                    }
+                });
+            }
+            if self.status.as_ref().is_some_and(|s| s.adb.timing_module_installed == Some(false) && gate.allowed) {
+                ui.add_space(12.0);
+                if m3_tonal_pill_btn(ui, "Install Timing Module", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                    self.spawn_action(ctx, "Timing Module", "Installing...", |_, adb| {
+                        install_headset_timing_module(adb)
+                    });
+                }
+            }
         }
     }
 
-    // --- RIGHT PANEL 3 (BOTTOM): Controller Prediction ---
-    fn render_prediction_panel(&mut self, ui: &mut egui::Ui, width: f32) {
-        let eff = pred::compute_effective_pred(&self.pred_cfg, self.pred_active_hz);
-        let any_active = self.pred_telemetry.iter().any(|c| c.hooks_active);
+    // --- Screen 4: OTA Updates (M3 Expressive Wavy Progress!) ---
+    fn render_updates_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Updates").size(28.0).strong().color(MD_TEXT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let lbl = if matches!(self.busy, BusyKind::CheckingUpdate) {
+                    "Checking..."
+                } else {
+                    "Check again"
+                };
+                if m3_tonal_pill_btn(ui, lbl, MD_SEC_CTR, MD_ON_SCTR, !matches!(self.busy, BusyKind::CheckingUpdate | BusyKind::DownloadingUpdate)).clicked() {
+                    self.spawn_check_update(ctx, false);
+                }
+            });
+        });
 
-        let mut dirty = false;
-        let mut do_calibrate = false;
+        ui.add_space(20.0);
 
-        deck_frame().show(ui, |ui| {
-            let inner_w = (width - 32.0).max(200.0);
-            ui.set_width(inner_w);
+        let downloading = matches!(self.busy, BusyKind::DownloadingUpdate);
+        let ready = self.update_ready_path.is_some();
 
-            let (badge_txt, badge_col) = if !eff.enabled {
-                ("native/default".to_string(), TEXT_MID)
-            } else if any_active {
-                (format!("Live  {:+.2} ms", eff.offset_ms), CH_PRED)
+        if let Some(ref info) = self.update_info.clone() {
+            let bg = if ready || !info.update_available {
+                MD_TERT_CTR
             } else {
-                (format!("Ready  {:+.2} ms", eff.offset_ms), TEXT_MID)
+                MD_SURF_HI
             };
-            section_header(ui, CH_PRED, "Controller Prediction", &badge_txt, badge_col);
-
-            ui.add_space(8.0);
-
-            let presets = [
-                PredPreset::Off,
-                PredPreset::Match72,
-                PredPreset::Match90,
-                PredPreset::Match120,
-                PredPreset::Match144,
-                PredPreset::Custom,
-            ];
-
-            egui::Frame::new()
-                .fill(BG_TRACK)
-                .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(egui::Margin::same(3))
-                .show(ui, |ui| {
-                    let avail = inner_w - 6.0;
-                    ui.set_width(avail);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let weights = [1.62_f32, 0.9, 0.9, 0.98, 0.98, 1.0];
-                        let wsum: f32 = weights.iter().sum();
-                        let usable = avail - (presets.len() as f32 - 1.0) * 2.0;
-                        for (preset, wt) in presets.iter().zip(weights.iter()) {
-                            let seg_w = usable * (wt / wsum);
-                            let selected = self.pred_cfg.preset == *preset;
-                            if segmented_chip(
-                                ui,
-                                preset.label(),
-                                seg_w,
-                                selected,
-                                true,
-                                CH_PRED,
-                                CH_PRED_INK,
-                            )
-                            .clicked()
-                                && !selected
-                            {
-                                self.pred_cfg.preset = *preset;
-                                self.pred_note = None;
-                                dirty = true;
+            m3_tonal_card(bg).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if ready {
+                    ui.label(RichText::new(format!("{} ready to install", info.remote_name)).size(20.0).strong().color(MD_ON_TCTR));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("SHA-256 verified · swaps UnLinked.exe and relaunches").size(12.5).color(MD_ON_TCTR));
+                    ui.add_space(16.0);
+                    self.paint_wavy_progress(ui, ui.available_width(), 1.0, true, 0.0);
+                    ui.add_space(18.0);
+                    if m3_filled_pill_btn(ui, "Restart & Install", 180.0, true).clicked() {
+                        if let Some(ref p) = self.update_ready_path {
+                            match updater::spawn_self_replace_and_relaunch(p) {
+                                Ok(()) => std::process::exit(0),
+                                Err(e) => self.update_error = Some(e),
                             }
                         }
+                    }
+                } else if downloading {
+                    let frac = self
+                        .update_progress
+                        .as_ref()
+                        .map(|p| p.fraction())
+                        .unwrap_or(0.05);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Downloading {}...", info.remote_name)).size(20.0).strong().color(MD_TEXT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(format!("{}%", (frac * 100.0).round() as u32)).size(14.0).strong().color(MD_PRIMARY));
+                        });
                     });
-                });
-
-            if self.pred_cfg.preset != PredPreset::Off && self.pred_cfg.preset != PredPreset::Custom {
-                ui.add_space(5.0);
-                let cal_note = if eff.calibrated_pair {
-                    "Calibrated"
-                } else {
-                    "Estimated - calibrate in Link Home"
-                };
-                ui.label(RichText::new(cal_note).size(10.0).color(TEXT_LO));
-            }
-
-            ui.add_space(8.0);
-            if self.pred_cfg.preset == PredPreset::Custom {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Manual offset").size(11.5).color(TEXT_MID));
-                    ui.spacing_mut().slider_width = (inner_w - 205.0).max(160.0);
-                    let resp = ui.add(
-                        egui::Slider::new(
-                            &mut self.pred_cfg.custom_offset_ms,
-                            MIN_OFFSET_MS..=MAX_OFFSET_MS,
-                        )
-                        .step_by(0.1)
-                        .suffix(" ms")
-                        .fixed_decimals(2),
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("GitHub Releases · SHA-256 check runs automatically").size(12.0).color(MD_TEXT_VAR));
+                    ui.add_space(16.0);
+                    let phase = self.app_start_at.elapsed().as_secs_f32() * 7.5;
+                    self.paint_wavy_progress(ui, ui.available_width(), frac, false, phase);
+                } else if info.update_available {
+                    ui.label(RichText::new("New build available").size(20.0).strong().color(MD_TEXT));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  ·  {:.2} MB  ·  GitHub Releases",
+                            info.remote_name,
+                            info.asset_size as f64 / (1024.0 * 1024.0)
+                        ))
+                        .size(12.5)
+                        .color(MD_TEXT_VAR),
                     );
-                    if resp.changed() {
-                        dirty = true;
+                    if let Some(ref sha) = info.expected_sha256 {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(format!("sha256: {}…{}", &sha[..10], &sha[sha.len()-8..])).font(FontId::monospace(11.0)).color(MD_TEXT_VAR));
                     }
-                    if self.pred_cfg.custom_offset_ms.abs() > 0.01
-                        && link_btn(ui, "Reset", true, TEXT_MID, TEXT_HI).clicked()
-                    {
-                        self.pred_cfg.custom_offset_ms = 0.0;
-                        dirty = true;
-                    }
-                });
-            } else if self.pred_cfg.preset != PredPreset::Off {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Fine-tune").size(11.5).color(TEXT_MID));
-                    ui.spacing_mut().slider_width = (inner_w - 285.0).max(140.0);
-                    let resp = ui.add(
-                        egui::Slider::new(
-                            &mut self.pred_cfg.fine_tune_ms,
-                            MIN_FINE_TUNE_MS..=MAX_FINE_TUNE_MS,
-                        )
-                        .step_by(0.1)
-                        .suffix(" ms")
-                        .fixed_decimals(1),
-                    );
-                    if resp.changed() {
-                        dirty = true;
-                    }
-                    if self.pred_cfg.fine_tune_ms.abs() > 0.01
-                        && link_btn(ui, "0", true, TEXT_MID, TEXT_HI).clicked()
-                    {
-                        self.pred_cfg.fine_tune_ms = 0.0;
-                        dirty = true;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let cal_label = format!("Calibrate {} Hz", self.pred_active_hz);
-                        if compact_btn(ui, &cal_label, 118.0, true)
-                            .on_hover_text("Open Link Home and click to measure exact lead time for this Hz.")
-                            .clicked()
-                        {
-                            do_calibrate = true;
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        if m3_filled_pill_btn(ui, "Download & Update", 190.0, true).clicked() {
+                            self.spawn_download_update(ctx);
+                        }
+                        ui.add_space(8.0);
+                        if m3_tonal_pill_btn(ui, "Release Page", MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
+                            open_url_in_browser(&info.release_url);
                         }
                     });
-                });
-            }
-
-            if let Some((ok, ref msg)) = self.pred_note {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(msg)
-                        .size(10.0)
-                        .color(if ok { DOT_OK } else { ACCENT_AMBER }),
-                );
-            }
-
-            ui.add_space(8.0);
-            paint_hairline(ui);
-            ui.add_space(6.0);
-
-            let visible: Vec<&ClientTelemetry> = self
-                .pred_telemetry
-                .iter()
-                .filter(|c| {
-                    !(c.process_name.eq_ignore_ascii_case("oculus-platform-runtime.exe")
-                        && c.tracking_calls == 0
-                        && c.xr_locate_calls == 0)
-                })
-                .take(3)
-                .collect();
-
-            if visible.is_empty() {
-                ui.horizontal(|ui| {
-                    paint_dot(ui, DOT_IDLE);
+                } else {
+                    ui.label(RichText::new("You're up to date").size(20.0).strong().color(MD_ON_TCTR));
+                    ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Waiting for Link Home or a VR game to open...")
-                            .size(10.5)
-                            .color(TEXT_LO),
+                        RichText::new(format!(
+                            "Running UnLinked v{} (matches {} · checked {}).",
+                            info.current_version,
+                            info.remote_tag,
+                            info.checked_at
+                        ))
+                        .size(12.5)
+                        .color(MD_ON_TCTR),
                     );
+                }
+            });
+        } else {
+            m3_tonal_card(MD_SURF).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Checking GitHub Releases...").size(16.0).color(MD_TEXT_VAR));
+            });
+        }
+
+        if let Some(ref err) = self.update_error {
+            ui.add_space(12.0);
+            m3_tonal_card(MD_ERR_CTR).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(err).size(12.0).color(MD_ON_ECTR));
+            });
+        }
+    }
+
+    fn paint_wavy_progress(&self, ui: &mut egui::Ui, width: f32, frac: f32, done: bool, phase: f32) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 16.0), Sense::hover());
+        let cy = rect.center().y;
+        let x0 = rect.left();
+        let x1 = rect.right();
+        let x_end = x0 + width * clamp01(frac);
+        let p = ui.painter();
+
+        if x_end + 8.0 < x1 {
+            p.line_segment([Pos2::new(x_end + 8.0, cy), Pos2::new(x1, cy)], Stroke::new(5.0_f32, MD_SURF_MAX));
+            p.circle_filled(Pos2::new(x1 - 2.0, cy), 3.0, MD_PRIMARY);
+        }
+        let amp = if done { 0.0 } else { 4.0 * (1.0 - ((frac - 0.92) / 0.08).clamp(0.0, 1.0)) };
+        let steps = 64usize;
+        let pts: Vec<Pos2> = (0..=steps)
+            .map(|i| {
+                let u = i as f32 / steps as f32;
+                let x = lerp(x0, x_end, u);
+                let y = cy + amp * ((x - x0) * 0.14 - phase).sin();
+                Pos2::new(x, y)
+            })
+            .collect();
+        if pts.len() >= 2 {
+            p.add(Shape::line(pts, Stroke::new(5.0_f32, if done { MD_ON_TCTR } else { MD_PRIMARY })));
+        }
+    }
+
+    // --- Screen 5: Credits (ordered by importance + Monterey Club + big Gemini Helium disclaimer!) ---
+    fn render_credits_tab(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Credits").size(28.0).strong().color(MD_TEXT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if m3_tonal_pill_btn(ui, "GitHub Repo", MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
+                    open_url_in_browser(REPO_URL);
+                }
+            });
+        });
+
+        ui.add_space(18.0);
+        let entries: [(&str, &str, Option<&str>); 6] = [
+            ("Michy234", "Creator & maintainer", Some(REPO_URL)),
+            (MONTEREY_CLUB_NAME, "#community-methods · Quest 1 boot images", Some(Q1_DISCORD_URL)),
+            ("CreoleVR", "Quest Pro 100–180 Hz display overclock", Some(QPRO_OC_URL)),
+            ("bobbyjhonnu-afk", "PR #1 · LinkPred & stability fixes", None),
+            ("TsudaKageyu", "MinHook v1.3.4 runtime hooking", None),
+            ("GPL-3.0", "Open-source license", Some(REPO_URL)),
+        ];
+
+        let gap = 12.0;
+        let col_w = ((ui.available_width() - gap) * 0.5).max(200.0);
+        for row in entries.chunks(2) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for &(title, sub, url) in row {
+                    let (rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(col_w, 72.0),
+                        if url.is_some() { Sense::click() } else { Sense::hover() },
+                    );
+                    let hov = url.is_some() && resp.hovered();
+                    if hov {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::same(18),
+                        if hov { MD_SURF_HI } else { MD_SURF },
+                    );
+                    ui.painter().text(
+                        Pos2::new(rect.left() + 18.0, rect.top() + 26.0),
+                        egui::Align2::LEFT_CENTER,
+                        title,
+                        FontId::proportional(15.0),
+                        MD_PRIMARY,
+                    );
+                    ui.painter().text(
+                        Pos2::new(rect.left() + 18.0, rect.top() + 48.0),
+                        egui::Align2::LEFT_CENTER,
+                        sub,
+                        FontId::proportional(11.5),
+                        MD_TEXT_VAR,
+                    );
+                    if let Some(u) = url {
+                        if resp.clicked() {
+                            open_url_in_browser(u);
+                        }
+                    }
+                }
+            });
+            ui.add_space(gap);
+        }
+
+        ui.add_space(16.0);
+        // Prominent bottom disclaimer
+        m3_tonal_card(MD_WARN_CTR).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Vibe-coded with Gemini Helium")
+                        .size(20.0)
+                        .strong()
+                        .color(MD_ON_WCTR),
+                );
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new("Directed, tested, and maintained by Michy234")
+                        .size(12.0)
+                        .color(MD_ON_WCTR),
+                );
+                ui.add_space(6.0);
+            });
+        });
+    }
+
+    // --- Screen 6: Options (In-App Control UI switch + Diagnostics + Repair Link) ---
+    fn render_options_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        if self.show_diagnostics_view {
+            self.render_diagnostics_view(ctx, ui);
+            return;
+        }
+
+        ui.label(RichText::new("Options").size(28.0).strong().color(MD_TEXT));
+        ui.add_space(20.0);
+
+        // In-App Control UI switch
+        m3_tonal_card(MD_SURF_HI).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("In-App Control UI").size(16.0).strong().color(MD_TEXT));
+                    ui.label(RichText::new("Change Quest 3 Hz & stream settings inside UnLinked").size(12.0).color(MD_TEXT_VAR));
                 });
-            } else {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
-                    for c in visible {
-                        let short = c
-                            .process_name
-                            .strip_suffix(".exe")
-                            .unwrap_or(&c.process_name);
-                        let detail = if c.xr_locate_calls > 0 {
-                            format!("{} (OpenXR {} shifted)", short, format_count(c.xr_locate_calls))
-                        } else if c.tracking_calls > 0 {
-                            format!("{} ({:.1} ms lead)", short, c.rolling_lead_ms)
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if m3_switch(ui, self.in_app_switch_anim).clicked() {
+                        let next = if self.ui_mode == UiControlMode::UnLinkedApp {
+                            UiControlMode::MetaLink
                         } else {
-                            format!("{short} (standby)")
+                            UiControlMode::UnLinkedApp
                         };
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            paint_dot(ui, if c.hooks_active { DOT_OK } else { DOT_IDLE });
-                            ui.label(RichText::new(detail).size(10.5).color(TEXT_MID));
+                        self.ui_mode = next;
+                        let _ = save_ui_mode_preference(next.as_str());
+                        self.show_toast(
+                            true,
+                            if next == UiControlMode::UnLinkedApp {
+                                "In-App Control UI enabled"
+                            } else {
+                                "Using Meta Horizon Link UI"
+                            },
+                        );
+                    }
+                });
+            });
+        });
+
+        ui.add_space(14.0);
+        m3_tonal_card(MD_SURF).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Diagnostics & Export Log").size(16.0).strong().color(MD_TEXT));
+                    ui.label(RichText::new("Check OVRService bottlenecks or save a support log").size(12.0).color(MD_TEXT_VAR));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if m3_tonal_pill_btn(ui, "Open", MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
+                        self.show_diagnostics_view = true;
+                    }
+                });
+            });
+        });
+
+        ui.add_space(14.0);
+        m3_tonal_card(MD_SURF).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Repair Link").size(16.0).strong().color(MD_TEXT));
+                    ui.label(RichText::new("Reset RefreshRate override & restart OVRService").size(12.0).color(MD_TEXT_VAR));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if m3_tonal_pill_btn(ui, "Repair", MD_WARN_CTR, MD_ON_WCTR, !self.is_busy()).clicked() {
+                        self.spawn_action(ctx, "Repair Link", "Repairing...", |_, _| {
+                            fix_link_wont_launch(true)
                         });
                     }
                 });
-            }
+            });
         });
 
-        if do_calibrate {
-            match pred::calibrate_current_hz_from_telemetry() {
-                Ok((hz, lead, new_eff)) => {
-                    self.pred_cfg = pred::load_pred_config();
-                    self.pred_note = Some((
-                        true,
-                        format!("Saved {hz} Hz lead ({lead:.2} ms) - {}", new_eff.summary),
-                    ));
-                }
-                Err(e) => {
-                    self.pred_note = Some((false, e));
-                }
-            }
-        } else if dirty {
-            if let Err(e) = pred::save_and_sync_pred_config(&self.pred_cfg, Some(self.pred_active_hz))
-            {
-                self.pred_note = Some((false, e));
-            }
-        }
-    }
-
-    fn render_toast(&mut self, ui: &mut egui::Ui) {
-        let mut dismiss = false;
-        let Some(ref t) = self.toast else {
-            return;
-        };
-        ui.add_space(10.0);
-        egui::Frame::new()
-            .fill(BG_DECK)
-            .stroke(Stroke::new(1.0_f32, HAIRLINE_STRONG))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(egui::Margin::symmetric(14, 8))
-            .show(ui, |ui| {
-                let avail_w = ui.available_width();
-                ui.set_width(avail_w);
-                ui.horizontal(|ui| {
-                    paint_dot(ui, if t.ok { DOT_OK } else { DOT_ERR });
-                    ui.label(
-                        RichText::new(&t.title)
-                            .size(11.5)
-                            .strong()
-                            .color(TEXT_HI),
-                    );
-                    ui.add_space(6.0);
-                    let dismiss_reserve = 58.0;
-                    let detail_w = (ui.available_width() - dismiss_reserve).max(60.0);
-                    ui.add_sized(
-                        [detail_w, 16.0],
-                        egui::Label::new(
-                            RichText::new(&t.detail).size(11.0).color(TEXT_MID),
-                        )
-                        .truncate(),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if link_btn(ui, "Dismiss", true, TEXT_LO, TEXT_HI).clicked() {
-                            dismiss = true;
-                        }
-                    });
+        ui.add_space(14.0);
+        let watcher_on = self.status.as_ref().is_some_and(|s| s.hook.watcher_running);
+        m3_tonal_card(MD_SURF).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Auto-Enable Watcher").size(16.0).strong().color(MD_TEXT));
+                    ui.label(RichText::new("Keeps Quest 3 timing hook active when Link restarts").size(12.0).color(MD_TEXT_VAR));
                 });
-            });
-        if dismiss {
-            self.toast = None;
-        }
-    }
-
-    fn render_diagnostics_drawer(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        if !self.show_diagnostics {
-            return;
-        }
-        ui.add_space(10.0);
-        egui::Frame::new()
-            .fill(BG_DECK)
-            .stroke(Stroke::new(1.0_f32, HAIRLINE))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(egui::Margin::symmetric(14, 12))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("DIAGNOSTICS")
-                            .size(10.0)
-                            .strong()
-                            .color(TEXT_LO),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let exp = if self.busy == BusyKind::ExportingLog {
-                            "Saving..."
-                        } else {
-                            "Save Log"
-                        };
-                        if ghost_btn(ui, exp, !self.is_busy()).clicked() {
-                            self.spawn_export_log(ctx);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if watcher_on {
+                        if m3_tonal_pill_btn(ui, "Stop", MD_ERR_CTR, MD_ON_ECTR, !self.is_busy()).clicked() {
+                            self.spawn_action(ctx, "Auto-Enable", "Stopping...", |_, _| stop_watcher_action());
                         }
-                        ui.add_space(6.0);
-                        let ana = if self.busy == BusyKind::Diagnosing {
-                            "Analyzing..."
-                        } else {
-                            "Analyze OVRService"
-                        };
-                        if ghost_btn(ui, ana, !self.is_busy()).clicked() {
-                            self.spawn_diagnose(ctx);
-                        }
-                    });
-                });
-
-                if !self.pred_telemetry.is_empty() {
-                    ui.add_space(6.0);
-                    for c in &self.pred_telemetry {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} (pid {})  active={} ovr={} xr={} offset={:+.2}ms lead={:.2}ms trk={} dev={} xr_sp={} xr_all={} xr_loc={}",
-                                c.process_name,
-                                c.pid,
-                                u8::from(c.hooks_active),
-                                u8::from(c.ovr_hooked),
-                                u8::from(c.xr_hooked),
-                                c.offset_ms,
-                                c.rolling_lead_ms,
-                                c.tracking_calls,
-                                c.device_pose_calls,
-                                c.xr_action_spaces,
-                                c.xr_locate_total,
-                                c.xr_locate_calls
-                            ))
-                            .font(FontId::monospace(10.0))
-                            .color(TEXT_LO),
-                        );
+                    } else if m3_tonal_pill_btn(ui, "Start", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                        self.spawn_action(ctx, "Auto-Enable", "Starting...", |_, _| start_watcher_action());
                     }
-                }
-
-                if let Some(ref d) = self.diag {
-                    ui.add_space(6.0);
-                    let summary = if !d.found {
-                        d.error.as_deref().unwrap_or("No log found.").to_string()
-                    } else {
-                        d.findings.join(" ")
-                    };
-                    ui.label(RichText::new(summary).size(10.5).color(TEXT_MID));
-                }
-
-                ui.add_space(6.0);
-                egui::Frame::new()
-                    .fill(BG_CONSOLE)
-                    .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .max_height(100.0)
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut self.tech_log)
-                                        .font(FontId::monospace(10.5))
-                                        .text_color(TEXT_MID)
-                                        .desired_width(f32::INFINITY)
-                                        .frame(false)
-                                        .interactive(false),
-                                );
-                            });
-                    });
+                });
             });
+        });
     }
 
-    fn render_footer(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+    fn render_diagnostics_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if diag_toggle_btn(ui, "Diagnostics", self.show_diagnostics).clicked() {
-                self.show_diagnostics = !self.show_diagnostics;
-                self.resize_for_view(ctx, self.selected_mode, self.show_diagnostics);
+            if m3_text_btn(ui, "‹  Options", MD_TEXT_VAR).clicked() {
+                self.show_diagnostics_view = false;
             }
-
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if link_btn(ui, "Repair Link", !self.is_busy(), ACCENT_AMBER, TEXT_HI)
-                    .on_hover_text("Clears RefreshRate override and restarts OVRService if Link fails to launch.")
-                    .clicked()
-                {
-                    self.spawn_action(ctx, "Repair Link", "Repairing...", |_, _| {
-                        fix_link_wont_launch(true)
-                    });
+                if m3_tonal_pill_btn(ui, "Save Log", MD_PRIMARY, MD_ON_PRIM, !self.is_busy()).clicked() {
+                    self.spawn_export_log(ctx);
+                }
+                ui.add_space(8.0);
+                if m3_tonal_pill_btn(ui, "Analyze OVRService", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                    self.spawn_diagnose(ctx);
                 }
             });
         });
+        ui.add_space(12.0);
+        if let Some(ref d) = self.diag {
+            m3_tonal_card(MD_SURF_HI).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let txt = if d.found {
+                    d.findings.join(" ")
+                } else {
+                    d.error.clone().unwrap_or_else(|| "No log found.".to_string())
+                };
+                ui.label(RichText::new(txt).size(12.0).color(MD_TEXT));
+            });
+            ui.add_space(10.0);
+        }
+        egui::Frame::new()
+            .fill(MD_SURF_LOW)
+            .corner_radius(CornerRadius::same(18))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(370.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.tech_log)
+                                .font(FontId::monospace(11.0))
+                                .text_color(MD_TEXT_VAR)
+                                .desired_width(f32::INFINITY)
+                                .frame(false)
+                                .interactive(false),
+                        );
+                    });
+            });
     }
 }
 
 impl eframe::App for UnLinkedApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
+        self.update_animations(ctx);
 
-        egui::TopBottomPanel::bottom("ul_footer")
+        egui::SidePanel::left("m3_nav_rail")
+            .exact_width(RAIL_W)
+            .resizable(false)
             .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(BG_CANVAS)
-                    .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                    .inner_margin(egui::Margin::symmetric(22, 9)),
-            )
+            .frame(egui::Frame::new().fill(MD_SURF_LOW))
             .show(ctx, |ui| {
-                self.render_toast(ui);
-                if self.toast.is_some() {
-                    ui.add_space(6.0);
-                }
-                self.render_footer(ctx, ui);
+                self.render_rail(ui);
             });
 
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(BG_CANVAS)
-                    .inner_margin(egui::Margin::symmetric(22, 16)),
+                    .fill(MD_BG)
+                    .inner_margin(egui::Margin::symmetric(28, 22)),
             )
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if let Some(mode) = self.selected_mode {
-                            self.render_studio(ctx, ui, mode);
-                        } else if self.ui_mode.is_none() {
-                            self.render_mode_choice(ctx, ui);
-                        } else {
-                            self.render_picker(ctx, ui);
-                        }
-                        self.render_diagnostics_drawer(ctx, ui);
-                    });
-            });
-
-        self.render_q1_stock_prompt_modal(ctx);
-    }
-}
-
-impl UnLinkedApp {
-    fn render_control_mode_menu(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        let mut switch_to: Option<UiControlMode> = None;
-        let current = self.ui_mode.unwrap_or(UiControlMode::MetaLink);
-        ui.menu_button(
-            RichText::new("Options").size(11.0).color(TEXT_MID),
-            |ui| {
-                ui.set_min_width(210.0);
-                ui.label(
-                    RichText::new("CONTROL MODE")
-                        .size(9.5)
-                        .strong()
-                        .color(TEXT_LO),
-                );
-                ui.add_space(2.0);
-                if ui
-                    .radio(
-                        current == UiControlMode::MetaLink,
-                        "Meta Horizon Link (Default)",
-                    )
-                    .clicked()
-                {
-                    switch_to = Some(UiControlMode::MetaLink);
-                    ui.close_menu();
-                }
-                if ui
-                    .radio(
-                        current == UiControlMode::UnLinkedApp,
-                        "UnLinked App UI (In-App)",
-                    )
-                    .clicked()
-                {
-                    switch_to = Some(UiControlMode::UnLinkedApp);
-                    ui.close_menu();
-                }
-            },
-        );
-        if let Some(target) = switch_to {
-            if self.ui_mode != Some(target) {
-                self.switch_ui_mode(ctx, target);
-            }
-        }
-    }
-
-    fn render_q1_stock_prompt_modal(&mut self, ctx: &egui::Context) {
-        if !self.show_q1_stock_prompt {
-            return;
-        }
-        let mut close_now = false;
-        let mut refresh_now = false;
-        let mut open_discord = false;
-        let mut start_hz: Option<u32> = None;
-        let mut picked_hz: Option<u32> = None;
-
-        let adb_opt = self.status.as_ref().map(|s| s.adb.clone());
-        let (boot_dot, boot_label) = match adb_opt.as_ref() {
-            None => (DOT_IDLE, "Checking USB...".to_string()),
-            Some(a) if !a.connected => (DOT_WARN, "USB not connected".to_string()),
-            Some(a) if a.q1_boot_kind == Quest1BootKind::Hz104 => (DOT_OK, "Detected: 104 Hz boot image".to_string()),
-            Some(a) if a.q1_boot_kind == Quest1BootKind::Hz90 => (DOT_OK, "Detected: 90 Hz boot image".to_string()),
-            Some(a) if a.q1_boot_kind == Quest1BootKind::Stock || a.retimed_boot_detected == Some(false) => {
-                (DOT_WARN, "Detected: Stock boot image (72 Hz max)".to_string())
-            }
-            Some(_) => (DOT_IDLE, "Detected: Unknown boot image".to_string()),
-        };
-
-        let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("q1_stock_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let resp = ui.allocate_response(screen.size(), Sense::click());
-                ui.painter().rect_filled(
-                    screen,
-                    CornerRadius::ZERO,
-                    Color32::from_rgba_unmultiplied(0x05, 0x06, 0x08, 195),
-                );
-                if resp.clicked() {
-                    close_now = true;
+                match self.active_tab {
+                    NavTab::Devices => match self.selected_mode {
+                        None => self.render_devices_home(ctx, ui),
+                        Some(TargetMode::Quest3) => self.render_quest3_view(ctx, ui),
+                        Some(m) => self.render_legacy_view(ctx, ui, m),
+                    },
+                    NavTab::Updates => self.render_updates_tab(ctx, ui),
+                    NavTab::Credits => self.render_credits_tab(ui),
+                    NavTab::Options => self.render_options_tab(ctx, ui),
                 }
             });
 
-        egui::Window::new("q1_stock_boot_modal")
-            .order(egui::Order::Tooltip)
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .auto_sized()
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .frame(
-                egui::Frame::new()
-                    .fill(BG_DECK)
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if self.q1_prompt_error.is_some() {
-                            ACCENT_AMBER
-                        } else {
-                            HAIRLINE_STRONG
-                        },
-                    ))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(egui::Margin::same(18)),
-            )
-            .show(ctx, |ui| {
-                ui.set_width(390.0);
-                ui.label(
-                    RichText::new("Choose Quest 1 Refresh Rate")
-                        .size(15.0)
-                        .strong()
-                        .color(TEXT_HI),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("Pick the refresh rate you want to use so UnLinked can verify that your flashed boot.img matches before installing the Magisk module.")
-                        .size(11.0)
-                        .color(TEXT_MID),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    paint_dot(ui, boot_dot);
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(boot_label).size(11.0).strong().color(TEXT_HI));
-                });
-                ui.add_space(12.0);
-
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    if hero_btn(
-                        ui,
-                        "90 Hz",
-                        190.0,
-                        36.0,
-                        !self.is_busy(),
-                        BTN_INSTALL_BG,
-                        BTN_INSTALL_HOVER,
-                        BTN_INSTALL_BORDER,
-                        BTN_INSTALL_INK,
-                    )
-                    .clicked()
-                    {
-                        picked_hz = Some(90);
-                    }
-                    if hero_btn(
-                        ui,
-                        "104 Hz",
-                        190.0,
-                        36.0,
-                        !self.is_busy(),
-                        BTN_INSTALL_BG,
-                        BTN_INSTALL_HOVER,
-                        BTN_INSTALL_BORDER,
-                        BTN_INSTALL_INK,
-                    )
-                    .clicked()
-                    {
-                        picked_hz = Some(104);
-                    }
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.allocate_ui(Vec2::new(190.0, 14.0), |ui| {
-                        ui.label(RichText::new("Requires 90 Hz boot.img").size(10.0).color(TEXT_LO));
-                    });
-                    ui.add_space(10.0);
-                    ui.allocate_ui(Vec2::new(190.0, 14.0), |ui| {
-                        ui.label(RichText::new("Requires 104 Hz boot.img").size(10.0).color(TEXT_LO));
-                    });
-                });
-
-                if let Some((wanted_hz, ref err_msg)) = self.q1_prompt_error {
-                    ui.add_space(12.0);
+        // Floating M3 snackbar/toast (auto-dismisses after 4s)
+        if let Some(ref toast) = self.toast.clone() {
+            let age = toast.created.elapsed().as_secs_f32();
+            let a = m3_decel(age / 0.22);
+            egui::Area::new(egui::Id::new("m3_toast"))
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(RAIL_W * 0.5, -20.0 + (1.0 - a) * 18.0))
+                .show(ctx, |ui| {
+                    let bg = if toast.ok { MD_TERT_CTR } else { MD_ERR_CTR };
+                    let fg = if toast.ok { MD_ON_TCTR } else { MD_ON_ECTR };
                     egui::Frame::new()
-                        .fill(ACCENT_AMBER_BG)
-                        .stroke(Stroke::new(1.0_f32, ACCENT_AMBER))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(egui::Margin::same(10))
+                        .fill(with_alpha(bg, a))
+                        .corner_radius(CornerRadius::same(20))
+                        .inner_margin(egui::Margin::symmetric(18, 10))
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!("Cannot install for {wanted_hz} Hz yet"))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(ACCENT_AMBER),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(err_msg).size(10.5).color(TEXT_HI));
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(format!("{Q1_DISCORD_CHANNEL}: {Q1_DISCORD_URL}"))
-                                    .size(10.0)
-                                    .color(CH_HZ),
-                            );
+                            ui.label(RichText::new(&toast.text).size(12.5).strong().color(with_alpha(fg, a)));
                         });
-                }
-
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if compact_btn(ui, "Open Discord", 122.0, true).clicked() {
-                        open_discord = true;
-                    }
-                    if compact_btn(ui, "Refresh USB", 108.0, !self.is_busy()).clicked() {
-                        refresh_now = true;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if link_btn(ui, "Close", true, TEXT_MID, TEXT_HI).clicked() {
-                            close_now = true;
-                        }
-                    });
                 });
-            });
-
-        if let Some(hz) = picked_hz {
-            match adb_opt.as_ref() {
-                None => {
-                    self.q1_prompt_error = Some((
-                        hz,
-                        "Still checking USB. Wait a moment and click Refresh USB.".to_string(),
-                    ));
-                }
-                Some(adb) if !adb.connected => {
-                    self.q1_prompt_error = Some((
-                        hz,
-                        format!(
-                            "Connect your Meta Quest 1 over USB first so UnLinked can verify that the {hz} Hz boot.img is flashed before installing the Magisk module."
-                        ),
-                    ));
-                }
-                Some(adb) => match validate_q1_boot_for_target_hz(adb, Some(hz)) {
-                    Ok(()) => {
-                        start_hz = Some(hz);
-                    }
-                    Err(msg) => {
-                        self.q1_prompt_error = Some((hz, msg));
-                    }
-                },
-            }
-        }
-
-        if let Some(hz) = start_hz {
-            self.show_q1_stock_prompt = false;
-            self.q1_prompt_error = None;
-            self.spawn_action(ctx, "Install Patch", "Installing...", move |asar, adb| {
-                install_patch_for_target_with_q1_hz(
-                    asar,
-                    adb,
-                    Some(TargetMode::Quest1),
-                    Some(hz),
-                    false,
-                    true,
-                )
-            });
-        }
-        if open_discord {
-            open_url_in_browser(Q1_DISCORD_URL);
-        }
-        if refresh_now {
-            self.spawn_refresh_status(ctx);
-        }
-        if close_now {
-            self.show_q1_stock_prompt = false;
-            self.q1_prompt_error = None;
         }
     }
 }
 
-// --- Custom Minimalist Hardware Widgets ---
-
-fn format_count(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{:.1}k", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
-    }
-}
-
-fn deck_frame() -> egui::Frame {
+// --- Material 3 Component Helpers ---
+fn m3_tonal_card(fill: Color32) -> egui::Frame {
     egui::Frame::new()
-        .fill(BG_DECK)
-        .stroke(Stroke::new(1.0_f32, HAIRLINE))
-        .corner_radius(CornerRadius::same(11))
-        .inner_margin(egui::Margin::symmetric(16, 13))
+        .fill(fill)
+        .corner_radius(CornerRadius::same(22))
+        .inner_margin(egui::Margin::symmetric(20, 16))
 }
 
-fn paint_accent_bar(ui: &mut egui::Ui, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(3.5, 14.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(2), color);
-}
-
-fn section_header(ui: &mut egui::Ui, bar_color: Color32, title: &str, badge: &str, badge_col: Color32) {
-    ui.horizontal(|ui| {
-        paint_accent_bar(ui, bar_color);
-        ui.add_space(6.0);
-        ui.label(RichText::new(title).size(13.5).strong().color(TEXT_HI));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(badge).size(11.5).strong().color(badge_col));
-        });
-    });
-}
-
-fn paint_pill_tag(ui: &mut egui::Ui, text: &str, color: Color32) {
+fn m3_status_chip(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color32) -> egui::Response {
     let g = ui
         .painter()
-        .layout_no_wrap(text.to_string(), FontId::proportional(9.5), color);
-    let pad = Vec2::new(7.0, 2.5);
-    let (rect, _) = ui.allocate_exact_size(g.size() + pad * 2.0, Sense::hover());
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(4),
-        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26),
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 90)),
-        StrokeKind::Inside,
-    );
-    ui.painter().galley(rect.min + pad, g, color);
-}
-
-fn paint_hairline(ui: &mut egui::Ui) {
-    let rect = ui.allocate_space(Vec2::new(ui.available_width(), 1.0)).1;
-    ui.painter().line_segment(
-        [rect.left_center(), rect.right_center()],
-        Stroke::new(1.0_f32, HAIRLINE),
-    );
-}
-
-fn paint_dot(ui: &mut egui::Ui, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 3.2, color);
-}
-
-fn paint_oval_shadow(ui: &mut egui::Ui, center: Pos2, rx: f32, ry: f32) {
-    // Smooth dark contact shadow beneath floating headset (no hard-edged disc)
-    let mut pts = Vec::with_capacity(28);
-    for i in 0..28 {
-        let a = (i as f32 / 28.0) * std::f32::consts::TAU;
-        pts.push(Pos2::new(center.x + a.cos() * rx, center.y + a.sin() * ry));
-    }
-    ui.painter().add(egui::Shape::convex_polygon(
-        pts,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 110),
-        Stroke::NONE,
-    ));
-}
-
-fn diag_toggle_btn(ui: &mut egui::Ui, text: &str, expanded: bool) -> egui::Response {
-    let g = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), FontId::proportional(11.5), TEXT_LO);
-    let desired = Vec2::new(14.0 + g.size().x + 4.0, g.size().y + 2.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-    let hovered = resp.hovered();
-    if hovered {
+        .layout_no_wrap(label.to_string(), FontId::proportional(12.0), fg);
+    let w = g.size().x + 36.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
+    if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let col = if hovered { TEXT_HI } else { TEXT_LO };
-    let cx = rect.left() + 5.0;
-    let cy = rect.center().y;
-    let tri = if expanded {
-        vec![
-            Pos2::new(cx - 3.5, cy - 2.0),
-            Pos2::new(cx + 3.5, cy - 2.0),
-            Pos2::new(cx, cy + 2.8),
-        ]
-    } else {
-        vec![
-            Pos2::new(cx - 2.0, cy - 3.5),
-            Pos2::new(cx + 2.8, cy),
-            Pos2::new(cx - 2.0, cy + 3.5),
-        ]
-    };
+    ui.painter().rect_filled(rect, CornerRadius::same(16), bg);
     ui.painter()
-        .add(egui::Shape::convex_polygon(tri, col, Stroke::NONE));
+        .circle_filled(Pos2::new(rect.left() + 14.0, rect.center().y), 3.6, fg);
     ui.painter().galley(
-        Pos2::new(rect.left() + 14.0, rect.center().y - g.size().y * 0.5),
+        Pos2::new(rect.left() + 24.0, rect.center().y - g.size().y * 0.5),
         g,
-        col,
+        fg,
     );
     resp
 }
 
-#[allow(clippy::too_many_arguments)]
-fn headset_showcase_tile(
-    ui: &mut egui::Ui,
-    size: Vec2,
-    tex: Option<&TextureHandle>,
-    title: &str,
-    hz_label: &str,
-    note: &str,
-    tint: Color32,
-    installed: bool,
-    detected: bool,
-) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let hovered = resp.hovered();
-    if hovered {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let bg = if hovered { BG_DECK_HOVER } else { BG_DECK };
-    let border = if hovered {
-        tint
-    } else if detected {
-        DOT_OK
-    } else {
-        HAIRLINE
-    };
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(12),
-        bg,
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-
-    // Subtle colored top bar tick
-    let bar = Rect::from_min_size(
-        Pos2::new(rect.left() + 18.0, rect.top() + 0.5),
-        Vec2::new(28.0, 2.5),
-    );
-    ui.painter().rect_filled(bar, CornerRadius::same(1), tint);
-
-    let img_center = Pos2::new(rect.center().x, rect.top() + 94.0);
-    paint_oval_shadow(ui, Pos2::new(rect.center().x, rect.top() + 158.0), 68.0, 8.0);
-
-    if let Some(t) = tex {
-        let max_s = Vec2::new(rect.width() - 32.0, 128.0);
-        let ts = t.size_vec2();
-        let scale = (max_s.x / ts.x).min(max_s.y / ts.y);
-        let draw_size = ts * scale;
-        let draw_rect = Rect::from_center_size(img_center, draw_size);
-        ui.painter().image(
-            t.id(),
-            draw_rect,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
-    }
-
-    if detected || installed {
-        let (badge_txt, badge_col) = if detected {
-            ("CONNECTED", DOT_OK)
-        } else {
-            ("INSTALLED", tint)
-        };
-        let bgal = ui
-            .painter()
-            .layout_no_wrap(badge_txt.to_string(), FontId::proportional(9.0), badge_col);
-        let pos = Pos2::new(rect.right() - bgal.size().x - 16.0, rect.top() + 12.0);
-        ui.painter().circle_filled(
-            Pos2::new(pos.x - 6.0, pos.y + bgal.size().y * 0.5),
-            2.5,
-            badge_col,
-        );
-        ui.painter().galley(pos, bgal, badge_col);
-    }
-
-    let title_g = ui
-        .painter()
-        .layout_no_wrap(title.to_string(), FontId::proportional(15.5), TEXT_HI);
-    let hz_g = ui
-        .painter()
-        .layout_no_wrap(hz_label.to_string(), FontId::proportional(12.0), tint);
-    let note_g = ui
-        .painter()
-        .layout_no_wrap(note.to_string(), FontId::proportional(10.5), TEXT_LO);
-
-    ui.painter().galley(
-        Pos2::new(rect.center().x - title_g.size().x * 0.5, rect.top() + 178.0),
-        title_g,
-        TEXT_HI,
-    );
-    ui.painter().galley(
-        Pos2::new(rect.center().x - hz_g.size().x * 0.5, rect.top() + 202.0),
-        hz_g,
-        tint,
-    );
-    ui.painter().galley(
-        Pos2::new(rect.center().x - note_g.size().x * 0.5, rect.top() + 224.0),
-        note_g,
-        TEXT_LO,
-    );
-
-    resp.clicked()
-}
-
-fn segmented_chip(
-    ui: &mut egui::Ui,
-    label: &str,
-    width: f32,
-    selected: bool,
-    enabled: bool,
-    active_fill: Color32,
-    active_ink: Color32,
-) -> egui::Response {
+fn m3_filled_pill_btn(ui: &mut egui::Ui, label: &str, width: f32, enabled: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(width, 27.0),
+        Vec2::new(width, 40.0),
         if enabled { Sense::click() } else { Sense::hover() },
     );
-    let hovered = enabled && resp.hovered();
-    if hovered {
+    let hov = enabled && resp.hovered();
+    if hov {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    let bg = if !enabled {
+        MD_SURF_MAX
+    } else if hov {
+        MD_PRIMARY_HI
+    } else {
+        MD_PRIMARY
+    };
+    let fg = if enabled { MD_ON_PRIM } else { MD_TEXT_VAR };
+    ui.painter().rect_filled(rect, CornerRadius::same(20), bg);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(13.0),
+        fg,
+    );
+    resp
+}
 
-    if selected && enabled {
-        ui.painter()
-            .rect(rect, CornerRadius::same(6), active_fill, Stroke::NONE, StrokeKind::Inside);
-    } else if selected && !enabled {
-        ui.painter().rect(
+fn m3_tonal_pill_btn(
+    ui: &mut egui::Ui,
+    label: &str,
+    bg: Color32,
+    fg: Color32,
+    enabled: bool,
+) -> egui::Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), FontId::proportional(12.0), fg);
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new((g.size().x + 28.0).max(74.0), 34.0),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    let hov = enabled && resp.hovered();
+    if hov {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let draw_bg = if !enabled {
+        with_alpha(bg, 0.5)
+    } else if hov {
+        lerp_color(bg, Color32::WHITE, 0.08)
+    } else {
+        bg
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(17), draw_bg);
+    ui.painter().galley(
+        Pos2::new(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5),
+        g,
+        if enabled { fg } else { with_alpha(fg, 0.6) },
+    );
+    resp
+}
+
+fn m3_text_btn(ui: &mut egui::Ui, label: &str, col: Color32) -> egui::Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), FontId::proportional(13.0), col);
+    let (rect, resp) = ui.allocate_exact_size(g.size() + Vec2::new(8.0, 6.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let draw_col = if resp.hovered() { MD_TEXT } else { col };
+    ui.painter().galley(
+        Pos2::new(rect.left() + 4.0, rect.center().y - g.size().y * 0.5),
+        g,
+        draw_col,
+    );
+    resp
+}
+
+fn m3_switch(ui: &mut egui::Ui, t: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(56.0, 32.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    let track = lerp_color(MD_SURF_MAX, MD_PRIMARY, t);
+    p.rect_filled(rect, CornerRadius::same(16), track);
+    if t < 0.5 {
+        p.rect_stroke(
             rect,
-            CornerRadius::same(6),
-            Color32::from_rgb(0x28, 0x2c, 0x36),
-            Stroke::NONE,
-            StrokeKind::Inside,
-        );
-    } else if hovered {
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(6),
-            BG_DECK_HOVER,
-            Stroke::NONE,
-            StrokeKind::Inside,
+            CornerRadius::same(16),
+            Stroke::new(1.5_f32, MD_OUTLINE),
+            egui::StrokeKind::Inside,
         );
     }
-
-    let ink = if !enabled {
-        Color32::from_rgb(0x47, 0x4e, 0x5c)
-    } else if selected {
-        active_ink
-    } else if hovered {
-        TEXT_HI
-    } else {
-        TEXT_MID
-    };
-
-    let g = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), FontId::proportional(11.0), ink);
-    ui.painter().galley(
-        Pos2::new(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5),
-        g,
-        ink,
-    );
-    resp
-}
-
-#[allow(clippy::too_many_arguments)]
-fn hero_btn(
-    ui: &mut egui::Ui,
-    label: &str,
-    width: f32,
-    height: f32,
-    enabled: bool,
-    fill_col: Color32,
-    hover_col: Color32,
-    border_col: Color32,
-    ink_col: Color32,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(width, height),
-        if enabled { Sense::click() } else { Sense::hover() },
-    );
-    let hovered = enabled && resp.hovered();
-    if hovered {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    let kx = lerp(rect.left() + 16.0, rect.right() - 16.0, t);
+    let kr = lerp(8.5, 11.5, t);
+    let kpos = Pos2::new(kx, rect.center().y);
+    p.circle_filled(kpos, kr, lerp_color(MD_TEXT_VAR, MD_ON_PRIM, t));
+    if t > 0.55 {
+        paint_check(p, kpos, 4.5, MD_PRIMARY, 1.8);
     }
-    let fill = if !enabled {
-        BG_TRACK
-    } else if hovered {
-        hover_col
-    } else {
-        fill_col
-    };
-    let border = if !enabled { HAIRLINE } else { border_col };
-    let ink = if enabled { ink_col } else { TEXT_LO };
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(8),
-        fill,
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-    let font_size = if height >= 38.0 { 13.0 } else { 12.0 };
-    let g = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), FontId::proportional(font_size), ink);
-    ui.painter().galley(
-        Pos2::new(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5),
-        g,
-        ink,
-    );
     resp
 }
 
-fn accent_btn(
-    ui: &mut egui::Ui,
-    label: &str,
-    width: f32,
-    enabled: bool,
-    fill_col: Color32,
-    ink_col: Color32,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(width, 32.0),
-        if enabled { Sense::click() } else { Sense::hover() },
-    );
-    let hovered = enabled && resp.hovered();
-    if hovered {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let fill = if !enabled {
-        BG_TRACK
-    } else if hovered {
-        Color32::from_rgb(
-            fill_col.r().saturating_add(16),
-            fill_col.g().saturating_add(16),
-            fill_col.b().saturating_add(16),
-        )
-    } else {
-        fill_col
-    };
-    let ink = if enabled { ink_col } else { TEXT_LO };
-    ui.painter()
-        .rect(rect, CornerRadius::same(7), fill, Stroke::NONE, StrokeKind::Inside);
-    let g = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), FontId::proportional(12.0), ink);
-    ui.painter().galley(
-        Pos2::new(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5),
-        g,
-        ink,
-    );
-    resp
+fn paint_check(painter: &egui::Painter, center: Pos2, r: f32, col: Color32, width: f32) {
+    let p0 = Pos2::new(center.x - r * 0.72, center.y + r * 0.05);
+    let p1 = Pos2::new(center.x - r * 0.16, center.y + r * 0.62);
+    let p2 = Pos2::new(center.x + r * 0.78, center.y - r * 0.56);
+    painter.line_segment([p0, p1], Stroke::new(width, col));
+    painter.line_segment([p1, p2], Stroke::new(width, col));
 }
 
-fn secondary_btn(
-    ui: &mut egui::Ui,
-    label: &str,
-    width: f32,
-    enabled: bool,
-    spinner: bool,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(width, 32.0),
-        if enabled { Sense::click() } else { Sense::hover() },
-    );
-    let hovered = enabled && resp.hovered();
-    if hovered {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let fill = if hovered { BG_DECK_HOVER } else { BG_TRACK };
-    let border = if hovered { HAIRLINE_STRONG } else { HAIRLINE };
-    let ink = if enabled { TEXT_HI } else { TEXT_LO };
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(7),
-        fill,
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-    let g = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), FontId::proportional(11.5), ink);
-    let total_w = if spinner { g.size().x + 20.0 } else { g.size().x };
-    let start_x = rect.center().x - total_w * 0.5;
-    let text_x = if spinner {
-        let sr = Rect::from_center_size(Pos2::new(start_x + 6.0, rect.center().y), Vec2::splat(12.0));
-        egui::Spinner::new().size(12.0).color(ink).paint_at(ui, sr);
-        start_x + 20.0
-    } else {
-        start_x
-    };
-    ui.painter().galley(
-        Pos2::new(text_x, rect.center().y - g.size().y * 0.5),
-        g,
-        ink,
-    );
-    resp
-}
-
-fn compact_btn(ui: &mut egui::Ui, label: &str, width: f32, enabled: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(width, 27.0),
-        if enabled { Sense::click() } else { Sense::hover() },
-    );
-    let hovered = enabled && resp.hovered();
-    if hovered {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let fill = if hovered { BG_DECK_HOVER } else { BG_TRACK };
-    let border = if hovered { HAIRLINE_STRONG } else { HAIRLINE };
-    let ink = if enabled { TEXT_HI } else { TEXT_LO };
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(6),
-        fill,
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-    let g = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), FontId::proportional(11.0), ink);
-    ui.painter().galley(
-        Pos2::new(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5),
-        g,
-        ink,
-    );
-    resp
-}
-
-fn ghost_btn(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
-    let ink = if enabled { TEXT_MID } else { TEXT_LO };
-    let g = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), FontId::proportional(11.0), ink);
-    let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(g.size().x + 18.0, 24.0),
-        if enabled { Sense::click() } else { Sense::hover() },
-    );
-    let hovered = enabled && resp.hovered();
-    if hovered {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let fill = if hovered { BG_DECK_HOVER } else { BG_DECK };
-    let border = if hovered { HAIRLINE_STRONG } else { HAIRLINE };
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(6),
-        fill,
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-    ui.painter().galley(
-        Pos2::new(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5),
-        g,
-        if hovered { TEXT_HI } else { ink },
-    );
-    resp
-}
-
-fn link_btn(
-    ui: &mut egui::Ui,
-    text: &str,
-    enabled: bool,
-    color: Color32,
-    hover_color: Color32,
-) -> egui::Response {
-    let g = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), FontId::proportional(11.5), color);
-    let (rect, resp) = ui.allocate_exact_size(
-        g.size() + Vec2::new(4.0, 2.0),
-        if enabled { Sense::click() } else { Sense::hover() },
-    );
-    let hovered = enabled && resp.hovered();
-    if hovered {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let col = if !enabled {
-        TEXT_LO
-    } else if hovered {
-        hover_color
-    } else {
-        color
-    };
-    ui.painter().galley(
-        Pos2::new(rect.left() + 2.0, rect.center().y - g.size().y * 0.5),
-        g,
-        col,
-    );
-    resp
-}
-
-fn apply_studio_style(ctx: &egui::Context) {
+fn apply_material_you_style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.window_fill = BG_CANVAS;
-    v.panel_fill = BG_CANVAS;
-    v.extreme_bg_color = BG_CONSOLE;
-    v.window_stroke = Stroke::new(1.0_f32, HAIRLINE);
-    v.window_corner_radius = CornerRadius::same(10);
-    v.selection.bg_fill = Color32::from_rgb(0x23, 0x35, 0x48);
-    v.selection.stroke = Stroke::new(1.0_f32, CH_HZ);
-    v.widgets.noninteractive.bg_fill = BG_DECK;
-    v.widgets.noninteractive.weak_bg_fill = BG_DECK;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, HAIRLINE);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_HI);
-    v.widgets.inactive.bg_fill = BG_TRACK;
-    v.widgets.inactive.weak_bg_fill = BG_TRACK;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, HAIRLINE_STRONG);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_HI);
-    v.widgets.inactive.corner_radius = CornerRadius::same(6);
-    v.widgets.hovered.bg_fill = BG_DECK_HOVER;
-    v.widgets.hovered.weak_bg_fill = BG_DECK_HOVER;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, HAIRLINE_STRONG);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_HI);
-    v.widgets.hovered.corner_radius = CornerRadius::same(6);
-    v.widgets.active.bg_fill = CH_HZ;
-    v.widgets.active.weak_bg_fill = CH_HZ;
-    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, CH_HZ_INK);
-    v.widgets.active.corner_radius = CornerRadius::same(6);
+    v.panel_fill = MD_BG;
+    v.window_fill = MD_SURF;
+    v.override_text_color = Some(MD_TEXT);
+    v.selection.bg_fill = MD_PRIM_CTR;
+    v.selection.stroke = Stroke::new(1.0_f32, MD_PRIMARY);
+    v.widgets.noninteractive.bg_fill = MD_SURF;
+    v.widgets.noninteractive.bg_stroke = Stroke::NONE;
+    v.widgets.inactive.bg_fill = MD_SURF_HI;
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
+    v.widgets.inactive.corner_radius = CornerRadius::same(14);
+    v.widgets.hovered.bg_fill = MD_SURF_MAX;
+    v.widgets.hovered.corner_radius = CornerRadius::same(14);
+    v.widgets.active.bg_fill = MD_PRIM_CTR;
+    v.widgets.active.corner_radius = CornerRadius::same(14);
     v.handle_shape = egui::style::HandleShape::Circle;
     ctx.set_visuals(v);
 }
@@ -3937,25 +2575,8 @@ pub fn launch_native_gui(
     initial_advanced: bool,
     initial_ui_mode: Option<&str>,
 ) -> i32 {
-    let initial_hz = pred::active_link_hz();
-    let resolved_ui = resolve_initial_ui_mode(initial_ui_mode, initial_mode, initial_advanced);
-    let (init_w, init_h) = match (resolved_ui, initial_mode) {
-        (None, None) => (MODE_PICKER_W, MODE_PICKER_H),
-        (_, None) => (PICKER_W, PICKER_H),
-        (Some(UiControlMode::MetaLink), Some(TargetMode::Quest3)) => (Q3_MINIMAL_W, Q3_MINIMAL_H),
-        (_, Some(TargetMode::Quest3)) if initial_advanced => (Q3_ADV_W, Q3_ADV_H),
-        (_, Some(TargetMode::Quest3)) => {
-            let warn_extra = if initial_hz > Q3_SAFE_HZ_CEILING {
-                Q3_MAIN_WARN_EXTRA_H
-            } else {
-                0.0
-            };
-            (Q3_MAIN_W, Q3_MAIN_H + warn_extra)
-        }
-        (_, Some(TargetMode::Quest1 | TargetMode::QuestPro)) => (LEGACY_W, LEGACY_H),
-    };
     let mut vp = egui::ViewportBuilder::default()
-        .with_inner_size([init_w, init_h])
+        .with_inner_size([WIN_W, WIN_H])
         .with_min_inner_size([MIN_W, MIN_H])
         .with_title(APP_TITLE);
 
@@ -4004,16 +2625,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_png_decodes_to_rgba() {
-        for bytes in [ICON_PNG, QUEST1_PNG, QUESTPRO_PNG, QUEST3_PNG] {
-            let (rgba, w, h) = decode_png_rgba(bytes).expect("PNG must decode");
-            assert!(w > 0 && h > 0);
-            assert_eq!(rgba.len(), (w as usize) * (h as usize) * 4);
-        }
-    }
-
-    #[test]
-    fn install_gate_checks_adb_q1_and_qpro() {
+    fn evaluates_headset_install_gates() {
         assert!(!evaluate_install_gate(None).allowed);
 
         let disconnected = AdbStatus::default();
@@ -4091,5 +2703,17 @@ mod tests {
             ..Default::default()
         };
         assert!(evaluate_install_gate(Some(&qpro_165)).allowed);
+    }
+
+    #[test]
+    fn defaults_to_meta_link_mode() {
+        assert_eq!(
+            resolve_initial_ui_mode(None, None, false),
+            Some(UiControlMode::MetaLink)
+        );
+        assert_eq!(
+            resolve_initial_ui_mode(Some("app"), None, false),
+            Some(UiControlMode::UnLinkedApp)
+        );
     }
 }

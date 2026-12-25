@@ -8,6 +8,7 @@ mod hook;
 mod logger;
 mod ops;
 mod pred;
+mod updater;
 mod win32;
 
 use std::env;
