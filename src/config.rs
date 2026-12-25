@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const APP_TITLE: &str = "UnLinked";
-pub const APP_VERSION: &str = "4.1";
+pub const APP_VERSION: &str = "5.0.0";
 
 pub const REMOTE_HEADSET_KEY: &str = r"Software\Oculus\RemoteHeadset";
 pub const OCULUS_HKLM_KEY: &str = r"Software\Oculus";
@@ -13,7 +13,7 @@ pub const MONTEREY_CLUB_NAME: &str = "Monterey Club";
 pub const QPRO_OC_URL: &str = "https://github.com/CreoleVR/quest-pro-display-overclock";
 pub const REPO_URL: &str = "https://github.com/Michy234/UnLinked";
 pub const REPO_LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/Michy234/UnLinked/releases/tags/latest";
+    "https://api.github.com/repos/Michy234/UnLinked/releases/latest";
 
 pub const Q1_EXTRA_RATES: &[u32] = &[72, 90, 104];
 pub const Q3_EXTRA_RATES: &[u32] = &[144, 165, 200, 207, 240];

@@ -1083,10 +1083,16 @@ impl UnLinkedApp {
         let top = rail_rect.top();
         let bot = rail_rect.bottom();
 
-        // App Logo
+        // App Logo (clickable -> returns to Home / Devices)
         let logo_rect = Rect::from_center_size(Pos2::new(rx, top + 40.0), Vec2::splat(42.0));
+        let logo_resp = ui.interact(logo_rect, ui.make_persistent_id("m3_logo_home"), Sense::click());
+        let logo_hov = ui.ctx().animate_bool_with_time(logo_resp.id, logo_resp.hovered(), 0.18);
+        if logo_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let logo_bg = lerp_color(MD_SURF_HI, MD_PRIM_CTR, logo_hov);
         ui.painter()
-            .rect_filled(logo_rect, CornerRadius::same(13), MD_SURF_HI);
+            .rect_filled(logo_rect, CornerRadius::same(13), logo_bg);
         if let Some(ref tex) = self.icon_tex {
             ui.painter().image(
                 tex.id(),
@@ -1094,6 +1100,17 @@ impl UnLinkedApp {
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
+        }
+        if logo_resp.on_hover_text("Home").clicked() {
+            self.rail_pill_from_idx = self.active_tab.index();
+            self.rail_pill_at = Instant::now();
+            self.active_tab = NavTab::Devices;
+            self.tab_switch_at = Instant::now();
+            self.selected_mode = None;
+            self.show_diagnostics_view = false;
+            self.q3_show_in_app_panel = false;
+            self.q3_auto_error = None;
+            self.q3_auto_started_for_visit = false;
         }
 
         let item_ys = [top + 114.0, top + 190.0, top + 266.0, bot - 58.0];
@@ -1479,16 +1496,23 @@ impl UnLinkedApp {
                                 ui.add_space(22.0);
                                 let mut remove_now = false;
                                 let mut restart_now = false;
-                                ui.horizontal(|ui| {
-                                    ui.add_space(((ui.available_width() - 252.0) * 0.5).max(0.0));
-                                    if m3_tonal_pill_btn(ui, "Restart Link", MD_ON_TCTR, MD_TERT_CTR, !self.is_busy()).clicked() {
-                                        restart_now = true;
-                                    }
-                                    ui.add_space(10.0);
-                                    if m3_tonal_pill_btn(ui, "Remove Patch", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
-                                        remove_now = true;
-                                    }
-                                });
+                                let row_w = 276.0_f32;
+                                let left_pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(ui.available_width(), 38.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        ui.add_space(left_pad);
+                                        if m3_tonal_pill_btn_fixed(ui, "Restart Link", 132.0, MD_ON_TCTR, MD_TERT_CTR, !self.is_busy()).clicked() {
+                                            restart_now = true;
+                                        }
+                                        ui.add_space(12.0);
+                                        if m3_tonal_pill_btn_fixed(ui, "Remove Patch", 132.0, MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                                            remove_now = true;
+                                        }
+                                    },
+                                );
                                 if restart_now {
                                     self.spawn_action(ctx, "Restart Link", "Restarting...", |_, _| {
                                         restart_link_service_action()
@@ -1510,19 +1534,26 @@ impl UnLinkedApp {
                                     .unwrap_or("Check Diagnostics for details.");
                                 ui.label(RichText::new(err).size(12.5).color(MD_ON_ECTR));
                                 ui.add_space(20.0);
-                                ui.horizontal(|ui| {
-                                    ui.add_space(((ui.available_width() - 236.0) * 0.5).max(0.0));
-                                    if m3_filled_pill_btn(ui, "Retry", 110.0, !self.is_busy()).clicked() {
-                                        self.q3_auto_started_for_visit = false;
-                                        self.q3_auto_error = None;
-                                        self.maybe_start_q3_auto_setup(ctx);
-                                    }
-                                    ui.add_space(10.0);
-                                    if m3_tonal_pill_btn(ui, "Diagnostics", MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
-                                        self.switch_tab(NavTab::Options);
-                                        self.show_diagnostics_view = true;
-                                    }
-                                });
+                                let row_w = 264.0_f32;
+                                let left_pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(ui.available_width(), 40.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        ui.add_space(left_pad);
+                                        if m3_filled_pill_btn(ui, "Retry", 126.0, !self.is_busy()).clicked() {
+                                            self.q3_auto_started_for_visit = false;
+                                            self.q3_auto_error = None;
+                                            self.maybe_start_q3_auto_setup(ctx);
+                                        }
+                                        ui.add_space(12.0);
+                                        if m3_tonal_pill_btn_fixed(ui, "Diagnostics", 126.0, MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
+                                            self.switch_tab(NavTab::Options);
+                                            self.show_diagnostics_view = true;
+                                        }
+                                    },
+                                );
                             }
                         }
                     });
@@ -2023,7 +2054,7 @@ impl UnLinkedApp {
                     ui.add_space(18.0);
                     if m3_filled_pill_btn(ui, "Restart & Install", 180.0, true).clicked() {
                         if let Some(ref p) = self.update_ready_path {
-                            match updater::spawn_self_replace_and_relaunch(p) {
+                            match updater::spawn_self_replace_and_relaunch(p, &info.expected_sha256) {
                                 Ok(()) => std::process::exit(0),
                                 Err(e) => self.update_error = Some(e),
                             }
@@ -2047,22 +2078,45 @@ impl UnLinkedApp {
                     let phase = self.app_start_at.elapsed().as_secs_f32() * 7.5;
                     self.paint_wavy_progress(ui, ui.available_width(), frac, false, phase);
                 } else if info.update_available {
-                    ui.label(RichText::new("New build available").size(20.0).strong().color(MD_TEXT));
+                    ui.label(RichText::new(format!("{} available", info.remote_name)).size(20.0).strong().color(MD_TEXT));
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(format!(
-                            "{}  ·  {:.2} MB  ·  GitHub Releases",
-                            info.remote_name,
+                            "v{} -> {}  ·  {:.2} MB  ·  Verified HTTPS",
+                            info.current_version,
+                            info.remote_tag,
                             info.asset_size as f64 / (1024.0 * 1024.0)
                         ))
                         .size(12.5)
                         .color(MD_TEXT_VAR),
                     );
-                    if let Some(ref sha) = info.expected_sha256 {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(format!("sha256: {}…{}", &sha[..10], &sha[sha.len()-8..])).font(FontId::monospace(11.0)).color(MD_TEXT_VAR));
+                    if !info.changelog.is_empty() {
+                        ui.add_space(12.0);
+                        egui::Frame::new()
+                            .fill(MD_SURF)
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(egui::Margin::symmetric(14, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                egui::ScrollArea::vertical()
+                                    .max_height(150.0)
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(&info.changelog)
+                                                .size(12.0)
+                                                .color(MD_TEXT),
+                                        );
+                                    });
+                            });
                     }
-                    ui.add_space(16.0);
+                    let sha = &info.expected_sha256;
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(format!("sha256: {}...{}", &sha[..10], &sha[sha.len() - 8..]))
+                            .font(FontId::monospace(10.5))
+                            .color(MD_TEXT_VAR),
+                    );
+                    ui.add_space(14.0);
                     ui.horizontal(|ui| {
                         if m3_filled_pill_btn(ui, "Download & Update", 190.0, true).clicked() {
                             self.spawn_download_update(ctx);
@@ -2477,6 +2531,46 @@ fn m3_filled_pill_btn(ui: &mut egui::Ui, label: &str, width: f32, enabled: bool)
         label,
         FontId::proportional(13.0),
         fg,
+    );
+    resp
+}
+
+fn m3_tonal_pill_btn_fixed(
+    ui: &mut egui::Ui,
+    label: &str,
+    width: f32,
+    bg: Color32,
+    fg: Color32,
+    enabled: bool,
+) -> egui::Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), FontId::proportional(12.0), fg);
+    let (base_rect, resp) = ui.allocate_exact_size(
+        Vec2::new(width, 36.0),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    let hov = enabled && resp.hovered();
+    let press = enabled && resp.is_pointer_button_down_on();
+    if hov {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let hov_t = ui.ctx().animate_bool_with_time(resp.id, hov, 0.18);
+    let press_t = ui.ctx().animate_bool_with_time(resp.id.with("press"), press, 0.09);
+    let rect = Rect::from_center_size(
+        base_rect.center(),
+        base_rect.size() * (1.0 - 0.035 * press_t),
+    );
+    let draw_bg = if !enabled {
+        with_alpha(bg, 0.5)
+    } else {
+        lerp_color(bg, Color32::WHITE, 0.11 * hov_t)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(18), draw_bg);
+    ui.painter().galley(
+        Pos2::new(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5),
+        g,
+        if enabled { fg } else { with_alpha(fg, 0.6) },
     );
     resp
 }
