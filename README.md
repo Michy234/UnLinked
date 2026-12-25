@@ -141,4 +141,6 @@ Licensed under [GPL-3.0](LICENSE). This covers UnLinked's source code only and d
 
 This tool is provided as-is with no warranty. Overclocking headset panels, injecting runtime hooks, flashing custom boot images, and patching `app.asar` are done at your own risk.
 
-*Note: This project was vibe-coded with Gemini Helium.*
+> [!NOTE]
+> ### **Vibe-coded with Gemini Helium**
+> This project was vibe-coded with **Gemini Helium** and directed, tested, and maintained by **Michy234**.
