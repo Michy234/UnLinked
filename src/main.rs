@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 mod adb;
 mod asar;
 mod capnp;
@@ -8,6 +10,7 @@ mod hook;
 mod logger;
 mod ops;
 mod pred;
+mod updater;
 mod win32;
 
 use std::env;
@@ -26,7 +29,7 @@ use ops::{
     remove_patch_for_target, reset_hz_action, set_hz_action, stop_watcher_action,
 };
 use win32::{
-    detach_own_console_if_gui, disable_std_handle_inheritance, execute_elevated_ops_direct,
+    attach_parent_console_if_cli, disable_std_handle_inheritance, execute_elevated_ops_direct,
     ElevatedOps,
 };
 
@@ -405,11 +408,13 @@ fn main() {
     }
 
     if args.help {
+        attach_parent_console_if_cli();
         print_help();
         return;
     }
 
     if args.version {
+        attach_parent_console_if_cli();
         println!("{APP_TITLE} {APP_VERSION}");
         return;
     }
@@ -425,11 +430,11 @@ fn main() {
 
     if args.gui || !args.has_any_action() {
         if !args.gui && (args.no_restart || args.force) {
+            attach_parent_console_if_cli();
             println!("Nothing to apply: --no-restart and --force only modify --install, --remove, or --fix-launch.");
             println!("Run without flags to open the GUI, or pass --help for usage.");
             process::exit(2);
         }
-        detach_own_console_if_gui();
         process::exit(launch_native_gui(
             &asar_path,
             args.adb.as_deref(),
@@ -437,6 +442,10 @@ fn main() {
             args.advanced,
             args.ui_mode.as_deref(),
         ));
+    }
+
+    if !args.watch && !args.pred_watch {
+        attach_parent_console_if_cli();
     }
 
     if args.watch {

@@ -13,8 +13,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
 use windows_sys::Win32::System::Console::{
-    FreeConsole, GetConsoleProcessList, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
-    STD_OUTPUT_HANDLE,
+    AttachConsole, FreeConsole, GetConsoleProcessList, GetStdHandle, ATTACH_PARENT_PROCESS,
+    STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
@@ -99,6 +99,14 @@ pub fn detach_own_console_if_gui() {
         if count == 1 {
             let _ = FreeConsole();
         }
+    }
+}
+
+/// When compiled with `windows_subsystem = "windows"` (zero CMD flash on GUI launch),
+/// attach to the caller's console only if invoked with CLI flags.
+pub fn attach_parent_console_if_cli() {
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
 }
 
