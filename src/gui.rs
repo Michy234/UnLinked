@@ -2196,10 +2196,11 @@ impl UnLinkedApp {
         });
 
         ui.add_space(18.0);
-        let entries: [(&str, &str, Option<&str>); 6] = [
+        let entries: [(&str, &str, Option<&str>); 7] = [
             ("Michy234", "Creator & maintainer", Some(REPO_URL)),
             (MONTEREY_CLUB_NAME, "#community-methods · Quest 1 boot images", Some(Q1_DISCORD_URL)),
             ("CreoleVR", "Quest Pro 100–180 Hz display overclock", Some(QPRO_OC_URL)),
+            ("MRRRRRP", "Special thanks & contributor", None),
             ("bobbyjhonnu-afk", "PR #1 · LinkPred & stability fixes", None),
             ("TsudaKageyu", "MinHook v1.3.4 runtime hooking", None),
             ("GPL-3.0", "Open-source license", Some(REPO_URL)),
@@ -2210,9 +2211,14 @@ impl UnLinkedApp {
         for row in entries.chunks(2) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
+                let item_w = if row.len() == 1 {
+                    ui.available_width()
+                } else {
+                    col_w
+                };
                 for &(title, sub, url) in row {
                     let (rect, resp) = ui.allocate_exact_size(
-                        Vec2::new(col_w, 72.0),
+                        Vec2::new(item_w, 64.0),
                         if url.is_some() { Sense::click() } else { Sense::hover() },
                     );
                     let hov = url.is_some() && resp.hovered();
@@ -2226,14 +2232,14 @@ impl UnLinkedApp {
                         lerp_color(MD_SURF, MD_SURF_HI, hov_t),
                     );
                     ui.painter().text(
-                        Pos2::new(rect.left() + 18.0, rect.top() + 26.0),
+                        Pos2::new(rect.left() + 18.0, rect.top() + 23.0),
                         egui::Align2::LEFT_CENTER,
                         title,
-                        FontId::proportional(15.0),
+                        FontId::proportional(14.5),
                         MD_PRIMARY,
                     );
                     ui.painter().text(
-                        Pos2::new(rect.left() + 18.0, rect.top() + 48.0),
+                        Pos2::new(rect.left() + 18.0, rect.top() + 43.0),
                         egui::Align2::LEFT_CENTER,
                         sub,
                         FontId::proportional(11.5),
