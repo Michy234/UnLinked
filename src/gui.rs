@@ -1122,18 +1122,23 @@ impl UnLinkedApp {
             let cy = item_ys[i];
             let hit = Rect::from_center_size(Pos2::new(rx, cy + 8.0), Vec2::new(74.0, 62.0));
             let resp = ui.interact(hit, ui.make_persistent_id(("m3_rail", i)), Sense::click());
+            let is_on = self.active_tab == *tab;
+            let hov_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !is_on, 0.18);
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                if self.active_tab != *tab {
-                    ui.painter().rect_filled(
-                        Rect::from_center_size(Pos2::new(rx, cy), Vec2::new(56.0, 32.0)),
-                        CornerRadius::same(16),
-                        with_alpha(MD_TEXT, 0.07),
-                    );
-                }
             }
-            let is_on = self.active_tab == *tab;
-            let col = if is_on { MD_ON_PCTR } else { MD_TEXT_VAR };
+            if hov_t > 0.005 {
+                ui.painter().rect_filled(
+                    Rect::from_center_size(Pos2::new(rx, cy), Vec2::new(56.0, 32.0)),
+                    CornerRadius::same(16),
+                    with_alpha(MD_TEXT, 0.09 * hov_t),
+                );
+            }
+            let col = if is_on {
+                MD_ON_PCTR
+            } else {
+                lerp_color(MD_TEXT_VAR, MD_TEXT, hov_t)
+            };
             let p = ui.painter();
             match tab {
                 NavTab::Devices => {
@@ -1260,18 +1265,21 @@ impl UnLinkedApp {
                 let (base_rect, resp) =
                     ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
                 let hovered = resp.hovered();
+                let pressed = resp.is_pointer_button_down_on();
                 if hovered {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
+                let hov_t = ui.ctx().animate_bool_with_time(resp.id, hovered, 0.20);
+                let press_t = ui.ctx().animate_bool_with_time(resp.id.with("press"), pressed, 0.10);
 
-                let lift = if hovered { -5.0 } else { 0.0 };
-                let rect = base_rect.translate(Vec2::new(0.0, rise + lift));
+                let lift = -6.0 * m3_decel(hov_t) + 2.5 * press_t;
+                let scale = 1.0 - 0.025 * press_t;
+                let base_shift = base_rect.translate(Vec2::new(0.0, rise + lift));
+                let rect = Rect::from_center_size(base_shift.center(), base_shift.size() * scale);
                 let fill = if selected {
-                    if hovered { MD_PRIM_CTR_HI } else { MD_PRIM_CTR }
-                } else if hovered {
-                    MD_SURF_HI
+                    lerp_color(MD_PRIM_CTR, MD_PRIM_CTR_HI, hov_t)
                 } else {
-                    MD_SURF
+                    lerp_color(MD_SURF, MD_SURF_HI, hov_t)
                 };
                 let p = ui.painter();
                 p.rect_filled(rect, CornerRadius::same(26), fill);
@@ -1279,13 +1287,14 @@ impl UnLinkedApp {
                 // Image well
                 let well = Rect::from_min_max(
                     Pos2::new(rect.left() + 14.0, rect.top() + 14.0),
-                    Pos2::new(rect.right() - 14.0, rect.top() + card_h * 0.58),
+                    Pos2::new(rect.right() - 14.0, rect.top() + rect.height() * 0.58),
                 );
-                p.rect_filled(
-                    well,
-                    CornerRadius::same(20),
-                    if selected { MD_PRIM_CTR_HI } else { MD_SURF_HI },
-                );
+                let well_fill = if selected {
+                    lerp_color(MD_PRIM_CTR_HI, Color32::from_rgb(0x3a, 0x67, 0xa8), hov_t)
+                } else {
+                    lerp_color(MD_SURF_HI, MD_SURF_MAX, hov_t)
+                };
+                p.rect_filled(well, CornerRadius::same(20), well_fill);
                 if let Some(tex) = self.headset_tex(*mode) {
                     let ts = tex.size_vec2();
                     let sc = ((well.width() - 30.0) / ts.x).min((well.height() - 28.0) / ts.y);
@@ -1371,7 +1380,7 @@ impl UnLinkedApp {
 
         // Top nav
         ui.horizontal(|ui| {
-            if m3_text_btn(ui, "‹  Devices", MD_TEXT_VAR).clicked() {
+            if m3_text_btn(ui, "<  Devices", MD_TEXT_VAR).clicked() {
                 self.selected_mode = None;
                 self.q3_auto_started_for_visit = false;
                 self.q3_auto_error = None;
@@ -1463,7 +1472,7 @@ impl UnLinkedApp {
                                 ui.label(RichText::new("You're all set").size(26.0).strong().color(MD_ON_TCTR));
                                 ui.add_space(8.0);
                                 ui.label(
-                                    RichText::new("Open Meta Horizon Link → Devices → Quest 3 → Graphics")
+                                    RichText::new("Manage refresh rate and settings inside Meta Horizon Link.")
                                         .size(13.5)
                                         .color(MD_ON_TCTR),
                                 );
@@ -1589,7 +1598,7 @@ impl UnLinkedApp {
     // --- Optional In-App Quest 3 Controls (only when user turns on In-App Control UI in Options!) ---
     fn render_q3_in_app_controls(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if m3_text_btn(ui, "‹  Quest 3 Setup", MD_TEXT_VAR).clicked() {
+            if m3_text_btn(ui, "<  Quest 3 Setup", MD_TEXT_VAR).clicked() {
                 self.q3_show_in_app_panel = false;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1775,7 +1784,7 @@ impl UnLinkedApp {
     // --- Screen 3: Quest 1 Strict Boot-Image Guard + Quest Pro Setup ---
     fn render_legacy_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, mode: TargetMode) {
         ui.horizontal(|ui| {
-            if m3_text_btn(ui, "‹  Devices", MD_TEXT_VAR).clicked() {
+            if m3_text_btn(ui, "<  Devices", MD_TEXT_VAR).clicked() {
                 self.selected_mode = None;
                 self.tab_switch_at = Instant::now();
             }
@@ -1823,7 +1832,7 @@ impl UnLinkedApp {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(format!("{} patch is active", mode.display_name())).size(17.0).strong().color(MD_ON_TCTR));
                 ui.add_space(4.0);
-                ui.label(RichText::new("Select your refresh rate in Meta Horizon Link → Devices → Graphics Preferences.").size(12.5).color(MD_ON_TCTR));
+                ui.label(RichText::new("Manage your refresh rate inside Meta Horizon Link.").size(12.5).color(MD_ON_TCTR));
                 ui.add_space(14.0);
                 if m3_tonal_pill_btn(ui, "Remove Patch", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
                     self.spawn_action(ctx, "Uninstall Patch", "Removing...", move |asar, adb| {
@@ -1839,12 +1848,13 @@ impl UnLinkedApp {
             let seg_w = ui.available_width();
             let (seg_rect, seg_resp) =
                 ui.allocate_exact_size(Vec2::new(seg_w, 54.0), Sense::click());
+            let seg_hov_t = ui.ctx().animate_bool_with_time(seg_resp.id, seg_resp.hovered(), 0.18);
             let sp = ui.painter();
-            sp.rect_filled(seg_rect, CornerRadius::same(27), MD_SURF);
+            sp.rect_filled(seg_rect, CornerRadius::same(27), lerp_color(MD_SURF, MD_SURF_HI, seg_hov_t * 0.6));
             sp.rect_stroke(
                 seg_rect,
                 CornerRadius::same(27),
-                Stroke::new(1.5_f32, MD_OUTLINE),
+                Stroke::new(1.5_f32, lerp_color(MD_OUTLINE, MD_PRIMARY, seg_hov_t * 0.35)),
                 egui::StrokeKind::Inside,
             );
             let half = (seg_w - 6.0) * 0.5;
@@ -2155,10 +2165,11 @@ impl UnLinkedApp {
                     if hov {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
+                    let hov_t = ui.ctx().animate_bool_with_time(resp.id, hov, 0.18);
                     ui.painter().rect_filled(
                         rect,
                         CornerRadius::same(18),
-                        if hov { MD_SURF_HI } else { MD_SURF },
+                        lerp_color(MD_SURF, MD_SURF_HI, hov_t),
                     );
                     ui.painter().text(
                         Pos2::new(rect.left() + 18.0, rect.top() + 26.0),
@@ -2305,7 +2316,7 @@ impl UnLinkedApp {
 
     fn render_diagnostics_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if m3_text_btn(ui, "‹  Options", MD_TEXT_VAR).clicked() {
+            if m3_text_btn(ui, "<  Options", MD_TEXT_VAR).clicked() {
                 self.show_diagnostics_view = false;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2424,7 +2435,9 @@ fn m3_status_chip(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color32) -> e
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    ui.painter().rect_filled(rect, CornerRadius::same(16), bg);
+    let hov_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.18);
+    let draw_bg = lerp_color(bg, Color32::WHITE, 0.08 * hov_t);
+    ui.painter().rect_filled(rect, CornerRadius::same(16), draw_bg);
     ui.painter()
         .circle_filled(Pos2::new(rect.left() + 14.0, rect.center().y), 3.6, fg);
     ui.painter().galley(
@@ -2436,20 +2449,25 @@ fn m3_status_chip(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color32) -> e
 }
 
 fn m3_filled_pill_btn(ui: &mut egui::Ui, label: &str, width: f32, enabled: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(
+    let (base_rect, resp) = ui.allocate_exact_size(
         Vec2::new(width, 40.0),
         if enabled { Sense::click() } else { Sense::hover() },
     );
     let hov = enabled && resp.hovered();
+    let press = enabled && resp.is_pointer_button_down_on();
     if hov {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    let hov_t = ui.ctx().animate_bool_with_time(resp.id, hov, 0.18);
+    let press_t = ui.ctx().animate_bool_with_time(resp.id.with("press"), press, 0.09);
+    let rect = Rect::from_center_size(
+        base_rect.center(),
+        base_rect.size() * (1.0 - 0.035 * press_t),
+    );
     let bg = if !enabled {
         MD_SURF_MAX
-    } else if hov {
-        MD_PRIMARY_HI
     } else {
-        MD_PRIMARY
+        lerp_color(MD_PRIMARY, MD_PRIMARY_HI, hov_t)
     };
     let fg = if enabled { MD_ON_PRIM } else { MD_TEXT_VAR };
     ui.painter().rect_filled(rect, CornerRadius::same(20), bg);
@@ -2473,20 +2491,25 @@ fn m3_tonal_pill_btn(
     let g = ui
         .painter()
         .layout_no_wrap(label.to_string(), FontId::proportional(12.0), fg);
-    let (rect, resp) = ui.allocate_exact_size(
+    let (base_rect, resp) = ui.allocate_exact_size(
         Vec2::new((g.size().x + 28.0).max(74.0), 34.0),
         if enabled { Sense::click() } else { Sense::hover() },
     );
     let hov = enabled && resp.hovered();
+    let press = enabled && resp.is_pointer_button_down_on();
     if hov {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    let hov_t = ui.ctx().animate_bool_with_time(resp.id, hov, 0.18);
+    let press_t = ui.ctx().animate_bool_with_time(resp.id.with("press"), press, 0.09);
+    let rect = Rect::from_center_size(
+        base_rect.center(),
+        base_rect.size() * (1.0 - 0.035 * press_t),
+    );
     let draw_bg = if !enabled {
         with_alpha(bg, 0.5)
-    } else if hov {
-        lerp_color(bg, Color32::WHITE, 0.08)
     } else {
-        bg
+        lerp_color(bg, Color32::WHITE, 0.11 * hov_t)
     };
     ui.painter().rect_filled(rect, CornerRadius::same(17), draw_bg);
     ui.painter().galley(
@@ -2501,13 +2524,21 @@ fn m3_text_btn(ui: &mut egui::Ui, label: &str, col: Color32) -> egui::Response {
     let g = ui
         .painter()
         .layout_no_wrap(label.to_string(), FontId::proportional(13.0), col);
-    let (rect, resp) = ui.allocate_exact_size(g.size() + Vec2::new(8.0, 6.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(g.size() + Vec2::new(14.0, 8.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let draw_col = if resp.hovered() { MD_TEXT } else { col };
+    let hov_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.16);
+    if hov_t > 0.005 {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(12),
+            with_alpha(MD_TEXT, 0.08 * hov_t),
+        );
+    }
+    let draw_col = lerp_color(col, MD_TEXT, hov_t);
     ui.painter().galley(
-        Pos2::new(rect.left() + 4.0, rect.center().y - g.size().y * 0.5),
+        Pos2::new(rect.left() + 7.0, rect.center().y - g.size().y * 0.5),
         g,
         draw_col,
     );
@@ -2519,6 +2550,7 @@ fn m3_switch(ui: &mut egui::Ui, t: f32) -> egui::Response {
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    let hov_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.18);
     let p = ui.painter();
     let track = lerp_color(MD_SURF_MAX, MD_PRIMARY, t);
     p.rect_filled(rect, CornerRadius::same(16), track);
@@ -2531,8 +2563,15 @@ fn m3_switch(ui: &mut egui::Ui, t: f32) -> egui::Response {
         );
     }
     let kx = lerp(rect.left() + 16.0, rect.right() - 16.0, t);
-    let kr = lerp(8.5, 11.5, t);
     let kpos = Pos2::new(kx, rect.center().y);
+    if hov_t > 0.005 {
+        p.circle_filled(
+            kpos,
+            20.0 * (0.85 + 0.15 * hov_t),
+            with_alpha(MD_PRIMARY, 0.14 * hov_t),
+        );
+    }
+    let kr = lerp(8.5, 11.5, t) + 1.0 * hov_t;
     p.circle_filled(kpos, kr, lerp_color(MD_TEXT_VAR, MD_ON_PRIM, t));
     if t > 0.55 {
         paint_check(p, kpos, 4.5, MD_PRIMARY, 1.8);
