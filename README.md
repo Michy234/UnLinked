@@ -130,8 +130,8 @@ Output: `target\release\UnLinked.exe`.
 - **Michy234** — creator and maintainer
 - **[Monterey Club](https://discord.gg/6JSH88u2Rd)** (`#community-methods`) — Quest 1 90/104 Hz boot images and community research
 - **[CreoleVR/quest-pro-display-overclock](https://github.com/CreoleVR/quest-pro-display-overclock)** — Quest Pro 100–180 Hz display overclock
-- **MRRRRRP** — contributor
-- **`bobbyjhonnu-afk`** — fixes and LinkPred work from PR #1
+- **[mrrrrrrrrp](https://github.com/mrrrrrrrrp)** — contributor (PR #2: Quest 3 in-Link Advanced submenu, LinkPred controller prediction, and V2 USB fixes)
+- **`bobbyjhonnu-afk`** — bug fixes (PR #1)
 - **MinHook (`v1.3.4`)** by TsudaKageyu — runtime hooking for `LinkPredHook.dll`
 
 ## License

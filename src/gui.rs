@@ -2200,8 +2200,8 @@ impl UnLinkedApp {
             ("Michy234", "Creator & maintainer", Some(REPO_URL)),
             (MONTEREY_CLUB_NAME, "#community-methods · Quest 1 boot images", Some(Q1_DISCORD_URL)),
             ("CreoleVR", "Quest Pro 100–180 Hz display overclock", Some(QPRO_OC_URL)),
-            ("MRRRRRP", "Special thanks & contributor", None),
-            ("bobbyjhonnu-afk", "PR #1 · LinkPred & stability fixes", None),
+            ("mrrrrrrrrp", "PR #2 · LinkPred, in-Link UI & V2 USB fixes", Some("https://github.com/mrrrrrrrrp")),
+            ("bobbyjhonnu-afk", "PR #1 · bug fixes", None),
             ("TsudaKageyu", "MinHook v1.3.4 runtime hooking", None),
             ("GPL-3.0", "Open-source license", Some(REPO_URL)),
         ];
