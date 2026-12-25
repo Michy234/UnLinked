@@ -552,6 +552,33 @@ pub fn quest1_extra_rates(panel_max_fps: Option<u32>) -> Vec<u32> {
     }
 }
 
+pub fn validate_q1_boot_for_target_hz(
+    adb_info: &AdbStatus,
+    desired_hz: Option<u32>,
+) -> Result<(), String> {
+    use crate::adb::Quest1BootKind;
+    let wanted = match desired_hz {
+        Some(90) => "90 Hz",
+        Some(104) => "104 Hz",
+        _ => "90 Hz / 104 Hz",
+    };
+    if adb_info.q1_boot_kind == Quest1BootKind::Stock || adb_info.retimed_boot_detected == Some(false)
+    {
+        return Err(format!(
+            "Stock Quest 1 boot image detected (72 Hz max). You must flash the {wanted} retimed boot image first. Follow the guide on Discord in {Q1_DISCORD_CHANNEL}: {Q1_DISCORD_URL}"
+        ));
+    }
+    match (desired_hz, adb_info.q1_boot_kind) {
+        (Some(104), Quest1BootKind::Hz90) => Err(format!(
+            "Boot image mismatch: you chose 104 Hz, but your Quest 1 currently has a 90 Hz boot image flashed. Refusing to flash the timing module. Download and flash the 104 Hz boot image first from Discord in {Q1_DISCORD_CHANNEL}: {Q1_DISCORD_URL}"
+        )),
+        (Some(90), Quest1BootKind::Hz104) => Err(format!(
+            "Boot image mismatch: you chose 90 Hz, but your Quest 1 currently has a 104 Hz boot image flashed. Refusing to flash the timing module (selecting 90 Hz on a 104 Hz boot image can cause a black screen). Download and flash the 90 Hz boot image first from Discord in {Q1_DISCORD_CHANNEL}: {Q1_DISCORD_URL}"
+        )),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 pub fn install_patch(
     asar_path: &Path,
@@ -566,6 +593,17 @@ pub fn install_patch_for_target(
     asar_path: &Path,
     adb_path: Option<&str>,
     target: Option<TargetMode>,
+    force: bool,
+    restart_service: bool,
+) -> (bool, Vec<String>) {
+    install_patch_for_target_with_q1_hz(asar_path, adb_path, target, None, force, restart_service)
+}
+
+pub fn install_patch_for_target_with_q1_hz(
+    asar_path: &Path,
+    adb_path: Option<&str>,
+    target: Option<TargetMode>,
+    q1_target_hz: Option<u32>,
     force: bool,
     restart_service: bool,
 ) -> (bool, Vec<String>) {
@@ -617,17 +655,17 @@ pub fn install_patch_for_target(
                 logger::log_event(
                     "INSTALL",
                     &format!(
-                        "Quest 1 boot image detected: {} (panel_max_fps={:?})",
+                        "Quest 1 boot image detected: {} (panel_max_fps={:?}, target_hz={:?})",
                         adb_info.q1_boot_kind.label(),
-                        adb_info.panel_max_fps
+                        adb_info.panel_max_fps,
+                        q1_target_hz
                     ),
                 );
-                if adb_info.retimed_boot_detected == Some(false) && !force {
-                    let msg = format!(
-                        "Stock Quest 1 boot image detected (72 Hz max). You must flash a 90 Hz / 104 Hz retimed boot image first. Follow the guide on Discord in {Q1_DISCORD_CHANNEL}: {Q1_DISCORD_URL}"
-                    );
-                    logger::log_event("INSTALL", &msg);
-                    return (false, vec![msg]);
+                if !force {
+                    if let Err(msg) = validate_q1_boot_for_target_hz(&adb_info, q1_target_hz) {
+                        logger::log_event("INSTALL", &msg);
+                        return (false, vec![msg]);
+                    }
                 }
             }
             "seacliff" => {
@@ -833,7 +871,12 @@ pub fn install_patch_for_target(
                         }
                     }
                 }
-                ("quest1", quest1_extra_rates(adb_info.panel_max_fps))
+                let rates = match q1_target_hz {
+                    Some(90) => vec![72, 90],
+                    Some(104) => vec![72, 104],
+                    _ => quest1_extra_rates(adb_info.panel_max_fps),
+                };
+                ("quest1", rates)
             }
             "seacliff" => {
                 let panel_max = adb_info.panel_max_fps.unwrap_or(90);
@@ -1903,6 +1946,38 @@ mod tests {
         assert_eq!(quest1_extra_rates(Some(104)), vec![72, 90, 104]);
         assert_eq!(quest1_extra_rates(Some(120)), vec![72, 90, 104]);
         assert_eq!(quest1_extra_rates(None), vec![72, 90, 104]);
+    }
+
+    #[test]
+    fn validates_q1_boot_against_requested_hz() {
+        use crate::adb::{AdbStatus, Quest1BootKind};
+        let stock = AdbStatus {
+            q1_boot_kind: Quest1BootKind::Stock,
+            retimed_boot_detected: Some(false),
+            panel_max_fps: Some(72),
+            ..Default::default()
+        };
+        let err_stock_90 = validate_q1_boot_for_target_hz(&stock, Some(90)).unwrap_err();
+        assert!(err_stock_90.contains("90 Hz"));
+        assert!(err_stock_90.contains(Q1_DISCORD_CHANNEL));
+
+        let hz90 = AdbStatus {
+            q1_boot_kind: Quest1BootKind::Hz90,
+            retimed_boot_detected: Some(true),
+            panel_max_fps: Some(90),
+            ..Default::default()
+        };
+        assert!(validate_q1_boot_for_target_hz(&hz90, Some(90)).is_ok());
+        assert!(validate_q1_boot_for_target_hz(&hz90, Some(104)).is_err());
+
+        let hz104 = AdbStatus {
+            q1_boot_kind: Quest1BootKind::Hz104,
+            retimed_boot_detected: Some(true),
+            panel_max_fps: Some(104),
+            ..Default::default()
+        };
+        assert!(validate_q1_boot_for_target_hz(&hz104, Some(104)).is_ok());
+        assert!(validate_q1_boot_for_target_hz(&hz104, Some(90)).is_err());
     }
 
     #[test]

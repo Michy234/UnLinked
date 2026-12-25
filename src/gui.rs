@@ -23,10 +23,11 @@ use crate::hook::is_watcher_running;
 use crate::logger::export_support_log;
 use crate::ops::{
     download_adb_action, ensure_forced_five_slices, fix_link_wont_launch, get_full_status,
-    inject_hook_action, install_headset_timing_module, install_patch_for_target, query_asw_enabled,
-    quest3_render_height_for_width, remove_patch_for_target, restart_link_service_action,
-    set_asw_action, set_bitrate_action, set_encode_width_action, set_hz_action,
-    set_render_resolution_action, start_watcher_action, stop_watcher_action, FullStatus,
+    inject_hook_action, install_headset_timing_module, install_patch_for_target,
+    install_patch_for_target_with_q1_hz, query_asw_enabled, quest3_render_height_for_width,
+    remove_patch_for_target, restart_link_service_action, set_asw_action, set_bitrate_action,
+    set_encode_width_action, set_hz_action, set_render_resolution_action, start_watcher_action,
+    stop_watcher_action, validate_q1_boot_for_target_hz, FullStatus,
     BITRATE_DEFAULT_MBPS, BITRATE_MAX_MBPS, BITRATE_MIN_MBPS, Q3_ENCODE_WIDTH_DEFAULT,
     Q3_MAX_GHOST_FREE_HZ, Q3_RENDER_WIDTH_MAX, Q3_RENDER_WIDTH_MIN, Q3_RENDER_WIDTH_NATIVE,
     Q3_SAFE_HZ_CEILING,
@@ -140,11 +141,8 @@ fn resolve_initial_ui_mode(
     if saved.is_some() {
         return saved;
     }
-    if initial_mode.is_some() {
-        Some(UiControlMode::MetaLink)
-    } else {
-        None
-    }
+    let _ = initial_mode;
+    Some(UiControlMode::MetaLink)
 }
 
 struct ResolutionPreset {
@@ -350,6 +348,7 @@ pub struct UnLinkedApp {
     adb_path: Option<String>,
     adb_auto_download_tried: bool,
     show_q1_stock_prompt: bool,
+    q1_prompt_error: Option<(u32, String)>,
     ui_mode: Option<UiControlMode>,
     selected_mode: Option<TargetMode>,
     q3_advanced_open: bool,
@@ -480,6 +479,7 @@ impl UnLinkedApp {
             adb_path,
             adb_auto_download_tried: false,
             show_q1_stock_prompt: false,
+            q1_prompt_error: None,
             ui_mode,
             selected_mode: initial_mode,
             q3_advanced_open: initial_mode == Some(TargetMode::Quest3)
@@ -640,11 +640,13 @@ impl UnLinkedApp {
                         self.adb_auto_download_tried = true;
                         start_adb_download = true;
                     }
-                    if status.adb.connected
-                        && status.adb.device_code.as_deref() == Some("monterey")
-                        && status.adb.retimed_boot_detected == Some(true)
-                    {
-                        self.show_q1_stock_prompt = false;
+                    if let Some((wanted_hz, _)) = self.q1_prompt_error {
+                        if status.adb.connected
+                            && status.adb.device_code.as_deref() == Some("monterey")
+                            && validate_q1_boot_for_target_hz(&status.adb, Some(wanted_hz)).is_ok()
+                        {
+                            self.q1_prompt_error = None;
+                        }
                     }
                     self.status = Some(status);
                 }
@@ -680,11 +682,13 @@ impl UnLinkedApp {
                     } else {
                         self.toast = Some(ToastNotice { ok, title, detail });
                     }
-                    if status.adb.connected
-                        && status.adb.device_code.as_deref() == Some("monterey")
-                        && status.adb.retimed_boot_detected == Some(true)
-                    {
-                        self.show_q1_stock_prompt = false;
+                    if let Some((wanted_hz, _)) = self.q1_prompt_error {
+                        if status.adb.connected
+                            && status.adb.device_code.as_deref() == Some("monterey")
+                            && validate_q1_boot_for_target_hz(&status.adb, Some(wanted_hz)).is_ok()
+                        {
+                            self.q1_prompt_error = None;
+                        }
                     }
                     self.status = Some(status);
                 }
@@ -939,18 +943,7 @@ impl UnLinkedApp {
                     self.spawn_refresh_status(ctx);
                 }
                 ui.add_space(8.0);
-                let mode_lbl = match self.ui_mode {
-                    Some(UiControlMode::MetaLink) => "UI: Meta Link",
-                    Some(UiControlMode::UnLinkedApp) => "UI: UnLinked App",
-                    None => "UI: Choose",
-                };
-                if ghost_btn(ui, mode_lbl, !self.is_busy())
-                    .on_hover_text("Switch between controlling Quest 3 inside Meta Horizon Link or inside the UnLinked app.")
-                    .clicked()
-                {
-                    self.ui_mode = None;
-                    self.resize_for_view(ctx, None, self.show_diagnostics);
-                }
+                self.render_control_mode_menu(ctx, ui);
                 ui.add_space(10.0);
                 let (dot, txt) = match self.status.as_ref().map(|s| &s.adb) {
                     None => (DOT_IDLE, "Checking USB"),
@@ -1059,15 +1052,8 @@ impl UnLinkedApp {
                 self.toast = None;
                 self.resize_for_view(ctx, None, self.show_diagnostics);
             }
-            ui.add_space(8.0);
-            ui.label(RichText::new("|").size(11.0).color(HAIRLINE_STRONG));
-            ui.add_space(8.0);
-            if link_btn(ui, "Switch to Meta Link UI", !self.is_busy(), TEXT_LO, CH_HZ)
-                .on_hover_text("Switch to minimal app mode and control Quest 3 directly inside Meta Horizon Link.")
-                .clicked()
-            {
-                self.switch_ui_mode(ctx, UiControlMode::MetaLink);
-            }
+            ui.add_space(10.0);
+            self.render_control_mode_menu(ctx, ui);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
@@ -1153,14 +1139,7 @@ impl UnLinkedApp {
                 self.resize_for_view(ctx, None, self.show_diagnostics);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if link_btn(ui, "Switch to App UI", !self.is_busy(), TEXT_LO, CH_STREAM)
-                    .on_hover_text("Switch to controlling Quest 3 settings inside the UnLinked desktop app.")
-                    .clicked()
-                {
-                    self.switch_ui_mode(ctx, UiControlMode::UnLinkedApp);
-                }
-                ui.add_space(8.0);
-                ui.label(RichText::new("|").size(11.0).color(HAIRLINE_STRONG));
+                self.render_control_mode_menu(ctx, ui);
                 ui.add_space(8.0);
                 ui.label(RichText::new("Meta Quest 3").size(11.0).color(CH_HZ));
             });
@@ -1882,26 +1861,31 @@ impl UnLinkedApp {
                     remove_patch_for_target(asar, adb, Some(mode), true)
                 });
             }
-        } else if mode == TargetMode::Quest1
-            && self.status.as_ref().is_some_and(|s| {
+        } else if mode == TargetMode::Quest1 {
+            let is_stock = self.status.as_ref().is_some_and(|s| {
                 s.adb.connected
                     && (s.adb.q1_boot_kind == Quest1BootKind::Stock
                         || s.adb.retimed_boot_detected == Some(false))
-            })
-        {
+            });
+            let (bg, hover, border) = if is_stock {
+                (ACCENT_AMBER_BG, Color32::from_rgb(0x2b, 0x22, 0x15), ACCENT_AMBER)
+            } else {
+                (BTN_INSTALL_BG, BTN_INSTALL_HOVER, BTN_INSTALL_BORDER)
+            };
             if hero_btn(
                 ui,
                 "Install Meta Quest 1 Patch",
                 full_w,
                 40.0,
                 can_act,
-                ACCENT_AMBER_BG,
-                Color32::from_rgb(0x2b, 0x22, 0x15),
-                ACCENT_AMBER,
-                TEXT_HI,
+                bg,
+                hover,
+                border,
+                if is_stock { TEXT_HI } else { BTN_INSTALL_INK },
             )
             .clicked()
             {
+                self.q1_prompt_error = None;
                 self.show_q1_stock_prompt = true;
             }
         } else {
@@ -3144,6 +3128,49 @@ impl eframe::App for UnLinkedApp {
 }
 
 impl UnLinkedApp {
+    fn render_control_mode_menu(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let mut switch_to: Option<UiControlMode> = None;
+        let current = self.ui_mode.unwrap_or(UiControlMode::MetaLink);
+        ui.menu_button(
+            RichText::new("Options").size(11.0).color(TEXT_MID),
+            |ui| {
+                ui.set_min_width(210.0);
+                ui.label(
+                    RichText::new("CONTROL MODE")
+                        .size(9.5)
+                        .strong()
+                        .color(TEXT_LO),
+                );
+                ui.add_space(2.0);
+                if ui
+                    .radio(
+                        current == UiControlMode::MetaLink,
+                        "Meta Horizon Link (Default)",
+                    )
+                    .clicked()
+                {
+                    switch_to = Some(UiControlMode::MetaLink);
+                    ui.close_menu();
+                }
+                if ui
+                    .radio(
+                        current == UiControlMode::UnLinkedApp,
+                        "UnLinked App UI (In-App)",
+                    )
+                    .clicked()
+                {
+                    switch_to = Some(UiControlMode::UnLinkedApp);
+                    ui.close_menu();
+                }
+            },
+        );
+        if let Some(target) = switch_to {
+            if self.ui_mode != Some(target) {
+                self.switch_ui_mode(ctx, target);
+            }
+        }
+    }
+
     fn render_q1_stock_prompt_modal(&mut self, ctx: &egui::Context) {
         if !self.show_q1_stock_prompt {
             return;
@@ -3151,6 +3178,20 @@ impl UnLinkedApp {
         let mut close_now = false;
         let mut refresh_now = false;
         let mut open_discord = false;
+        let mut start_hz: Option<u32> = None;
+        let mut picked_hz: Option<u32> = None;
+
+        let adb_opt = self.status.as_ref().map(|s| s.adb.clone());
+        let (boot_dot, boot_label) = match adb_opt.as_ref() {
+            None => (DOT_IDLE, "Checking USB...".to_string()),
+            Some(a) if !a.connected => (DOT_WARN, "USB not connected".to_string()),
+            Some(a) if a.q1_boot_kind == Quest1BootKind::Hz104 => (DOT_OK, "Detected: 104 Hz boot image".to_string()),
+            Some(a) if a.q1_boot_kind == Quest1BootKind::Hz90 => (DOT_OK, "Detected: 90 Hz boot image".to_string()),
+            Some(a) if a.q1_boot_kind == Quest1BootKind::Stock || a.retimed_boot_detected == Some(false) => {
+                (DOT_WARN, "Detected: Stock boot image (72 Hz max)".to_string())
+            }
+            Some(_) => (DOT_IDLE, "Detected: Unknown boot image".to_string()),
+        };
 
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("q1_stock_backdrop"))
@@ -3178,50 +3219,47 @@ impl UnLinkedApp {
             .frame(
                 egui::Frame::new()
                     .fill(BG_DECK)
-                    .stroke(Stroke::new(1.0_f32, ACCENT_AMBER))
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if self.q1_prompt_error.is_some() {
+                            ACCENT_AMBER
+                        } else {
+                            HAIRLINE_STRONG
+                        },
+                    ))
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(egui::Margin::same(18)),
             )
             .show(ctx, |ui| {
-                ui.set_width(364.0);
-                ui.horizontal(|ui| {
-                    paint_dot(ui, DOT_WARN);
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Stock Boot Image Detected")
-                            .size(14.5)
-                            .strong()
-                            .color(TEXT_HI),
-                    );
-                });
-                ui.add_space(8.0);
+                ui.set_width(390.0);
                 ui.label(
-                    RichText::new(
-                        "Your Quest 1 is still running the stock 72 Hz boot image. UnLinked requires a 90 Hz or 104 Hz retimed boot image before patching.",
-                    )
-                    .size(11.5)
-                    .color(TEXT_MID),
-                );
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Join our Discord server and follow the guide in {Q1_DISCORD_CHANNEL} to download and flash the 90 Hz / 104 Hz image:"
-                    ))
-                    .size(11.0)
-                    .color(TEXT_MID),
+                    RichText::new("Choose Quest 1 Refresh Rate")
+                        .size(15.0)
+                        .strong()
+                        .color(TEXT_HI),
                 );
                 ui.add_space(4.0);
-                ui.label(RichText::new(Q1_DISCORD_URL).size(11.0).color(CH_HZ));
-                ui.add_space(14.0);
+                ui.label(
+                    RichText::new("Pick the refresh rate you want to use so UnLinked can verify that your flashed boot.img matches before installing the Magisk module.")
+                        .size(11.0)
+                        .color(TEXT_MID),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    paint_dot(ui, boot_dot);
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(boot_label).size(11.0).strong().color(TEXT_HI));
+                });
+                ui.add_space(12.0);
 
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = 10.0;
                     if hero_btn(
                         ui,
-                        "Open Discord",
-                        150.0,
-                        34.0,
-                        true,
+                        "90 Hz",
+                        190.0,
+                        36.0,
+                        !self.is_busy(),
                         BTN_INSTALL_BG,
                         BTN_INSTALL_HOVER,
                         BTN_INSTALL_BORDER,
@@ -3229,9 +3267,67 @@ impl UnLinkedApp {
                     )
                     .clicked()
                     {
+                        picked_hz = Some(90);
+                    }
+                    if hero_btn(
+                        ui,
+                        "104 Hz",
+                        190.0,
+                        36.0,
+                        !self.is_busy(),
+                        BTN_INSTALL_BG,
+                        BTN_INSTALL_HOVER,
+                        BTN_INSTALL_BORDER,
+                        BTN_INSTALL_INK,
+                    )
+                    .clicked()
+                    {
+                        picked_hz = Some(104);
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui(Vec2::new(190.0, 14.0), |ui| {
+                        ui.label(RichText::new("Requires 90 Hz boot.img").size(10.0).color(TEXT_LO));
+                    });
+                    ui.add_space(10.0);
+                    ui.allocate_ui(Vec2::new(190.0, 14.0), |ui| {
+                        ui.label(RichText::new("Requires 104 Hz boot.img").size(10.0).color(TEXT_LO));
+                    });
+                });
+
+                if let Some((wanted_hz, ref err_msg)) = self.q1_prompt_error {
+                    ui.add_space(12.0);
+                    egui::Frame::new()
+                        .fill(ACCENT_AMBER_BG)
+                        .stroke(Stroke::new(1.0_f32, ACCENT_AMBER))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!("Cannot install for {wanted_hz} Hz yet"))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(ACCENT_AMBER),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(err_msg).size(10.5).color(TEXT_HI));
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!("{Q1_DISCORD_CHANNEL}: {Q1_DISCORD_URL}"))
+                                    .size(10.0)
+                                    .color(CH_HZ),
+                            );
+                        });
+                }
+
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if compact_btn(ui, "Open Discord", 122.0, true).clicked() {
                         open_discord = true;
                     }
-                    if compact_btn(ui, "Refresh USB", 112.0, !self.is_busy()).clicked() {
+                    if compact_btn(ui, "Refresh USB", 108.0, !self.is_busy()).clicked() {
                         refresh_now = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3242,6 +3338,47 @@ impl UnLinkedApp {
                 });
             });
 
+        if let Some(hz) = picked_hz {
+            match adb_opt.as_ref() {
+                None => {
+                    self.q1_prompt_error = Some((
+                        hz,
+                        "Still checking USB. Wait a moment and click Refresh USB.".to_string(),
+                    ));
+                }
+                Some(adb) if !adb.connected => {
+                    self.q1_prompt_error = Some((
+                        hz,
+                        format!(
+                            "Connect your Meta Quest 1 over USB first so UnLinked can verify that the {hz} Hz boot.img is flashed before installing the Magisk module."
+                        ),
+                    ));
+                }
+                Some(adb) => match validate_q1_boot_for_target_hz(adb, Some(hz)) {
+                    Ok(()) => {
+                        start_hz = Some(hz);
+                    }
+                    Err(msg) => {
+                        self.q1_prompt_error = Some((hz, msg));
+                    }
+                },
+            }
+        }
+
+        if let Some(hz) = start_hz {
+            self.show_q1_stock_prompt = false;
+            self.q1_prompt_error = None;
+            self.spawn_action(ctx, "Install Patch", "Installing...", move |asar, adb| {
+                install_patch_for_target_with_q1_hz(
+                    asar,
+                    adb,
+                    Some(TargetMode::Quest1),
+                    Some(hz),
+                    false,
+                    true,
+                )
+            });
+        }
         if open_discord {
             open_url_in_browser(Q1_DISCORD_URL);
         }
@@ -3250,6 +3387,7 @@ impl UnLinkedApp {
         }
         if close_now {
             self.show_q1_stock_prompt = false;
+            self.q1_prompt_error = None;
         }
     }
 }
@@ -3831,6 +3969,7 @@ pub fn launch_native_gui(
 
     let options = eframe::NativeOptions {
         viewport: vp,
+        centered: true,
         ..Default::default()
     };
 
