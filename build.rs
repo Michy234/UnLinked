@@ -31,6 +31,8 @@ fn push_dir_entry(buf: &mut Vec<u8>, id: u32, offset_or_subdir: u32) {
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=assets/icon.png");
+    println!("cargo:rerun-if-changed=assets/icon_dark.png");
+    println!("cargo:rerun-if-changed=assets/icon_light.png");
     println!("cargo:rerun-if-changed=assets/quest1.png");
     println!("cargo:rerun-if-changed=assets/questpro.png");
     println!("cargo:rerun-if-changed=assets/quest3.png");

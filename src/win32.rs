@@ -102,6 +102,21 @@ pub fn detach_own_console_if_gui() {
     }
 }
 
+/// Reads Windows `AppsUseLightTheme` (1 = light theme, 0 = dark theme). Defaults to dark.
+pub fn is_windows_light_theme() -> bool {
+    unsafe {
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let subkey = to_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+        let rc = RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey);
+        if rc != ERROR_SUCCESS {
+            return false;
+        }
+        let val = reg_query_dword(hkey, "AppsUseLightTheme");
+        let _ = RegCloseKey(hkey);
+        val == Some(1)
+    }
+}
+
 /// When compiled with `windows_subsystem = "windows"` (zero CMD flash on GUI launch),
 /// attach to the caller's console only if invoked with CLI flags.
 pub fn attach_parent_console_if_cli() {

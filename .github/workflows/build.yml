@@ -156,10 +156,10 @@ jobs:
           if ($releaseExists) {
             gh release upload latest dist/UnLinked.exe dist/UnLinked.exe.sha256 --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
-            gh release edit latest --title "UnLinked (Latest Build)" --notes $body --latest
+            gh release edit latest --title "UnLinked (Nightly)" --notes $body --prerelease
             if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
           } else {
-            gh release create latest dist/UnLinked.exe dist/UnLinked.exe.sha256 --title "UnLinked (Latest Build)" --notes $body --latest
+            gh release create latest dist/UnLinked.exe dist/UnLinked.exe.sha256 --title "UnLinked (Nightly)" --notes $body --prerelease
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
           }
 
@@ -170,11 +170,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $hash = (Get-Content "dist/UnLinked.exe.sha256" -Raw).Trim()
-          $body = @(
-            "Standalone Windows x64 release binary for **${{ github.ref_name }}**.",
-            "",
-            "SHA-256: ``$hash``"
-          ) -join "`n"
-
-          gh release create "${{ github.ref_name }}" dist/UnLinked.exe dist/UnLinked.exe.sha256 --title "UnLinked ${{ github.ref_name }}" --notes $body --generate-notes
+          if (Test-Path "RELEASE_NOTES.md") {
+            $notes = (Get-Content "RELEASE_NOTES.md" -Raw).Trim()
+            $body = "$notes`n`nSHA-256: ``$hash``"
+            gh release create "${{ github.ref_name }}" dist/UnLinked.exe dist/UnLinked.exe.sha256 --title "UnLinked ${{ github.ref_name }}" --notes $body --latest
+          } else {
+            $body = @(
+              "Standalone Windows x64 release binary for **${{ github.ref_name }}**.",
+              "",
+              "SHA-256: ``$hash``"
+            ) -join "`n"
+            gh release create "${{ github.ref_name }}" dist/UnLinked.exe dist/UnLinked.exe.sha256 --title "UnLinked ${{ github.ref_name }}" --notes $body --generate-notes --latest
+          }
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }

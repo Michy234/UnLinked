@@ -1,5 +1,6 @@
 use serde::Serialize;
-use std::path::Path;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 
 use crate::adb::{
     apply_headset_refresh_props, clear_q3_refresh_props, deploy_q1_timing_module,
@@ -552,6 +553,230 @@ pub fn quest1_extra_rates(panel_max_fps: Option<u32>) -> Vec<u32> {
     }
 }
 
+pub fn is_q1_root_missing(adb_info: &AdbStatus) -> bool {
+    adb_info.connected
+        && adb_info.device_code.as_deref() == Some("monterey")
+        && !adb_info.root_available
+}
+
+pub fn is_allowed_queststack_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("https://github.com/starseed12345/queststack/releases/download/")
+        || lower.starts_with("https://objects.githubusercontent.com/")
+}
+
+fn find_queststack_exe(dir: &Path) -> Option<PathBuf> {
+    let preferred = dir.join("QuestStack.exe");
+    if preferred.is_file() {
+        return Some(preferred);
+    }
+    let mut stack = vec![dir.to_path_buf()];
+    let mut fallback = None;
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if name.contains("queststack") {
+                    return Some(path);
+                }
+                if !name.contains("unins") && fallback.is_none() {
+                    fallback = Some(path);
+                }
+            }
+        }
+    }
+    fallback
+}
+
+fn launch_queststack_exe(exe: &Path) -> Result<String, String> {
+    let parent = exe.parent().unwrap_or_else(|| Path::new("."));
+    std::process::Command::new(exe)
+        .current_dir(parent)
+        .spawn()
+        .map_err(|e| format!("Failed to launch QuestStack ({}): {e}", exe.display()))?;
+    Ok(format!("Launched QuestStack ({}).", exe.display()))
+}
+
+pub fn download_and_launch_queststack_action() -> (bool, Vec<String>) {
+    use crate::config::{QUESTSTACK_RELEASES_API, QUESTSTACK_REPO_URL};
+    let install_dir = crate::win32::get_oculus_local_dir().join("QuestStack");
+    if let Some(exe) = find_queststack_exe(&install_dir) {
+        logger::log_event("QUESTSTACK", &format!("Launching cached {}", exe.display()));
+        return match launch_queststack_exe(&exe) {
+            Ok(m) => (true, vec![m]),
+            Err(e) => (false, vec![e]),
+        };
+    }
+
+    let curl = std::env::var("SystemRoot")
+        .map(|r| std::path::PathBuf::from(r).join("System32").join("curl.exe"))
+        .ok()
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from("curl.exe"));
+    let tar = std::env::var("SystemRoot")
+        .map(|r| std::path::PathBuf::from(r).join("System32").join("tar.exe"))
+        .ok()
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from("tar.exe"));
+
+    logger::log_event("QUESTSTACK", "Fetching latest QuestStack release metadata");
+    let api_out = std::process::Command::new(&curl)
+        .args([
+            "--proto", "=https",
+            "--proto-redir", "=https",
+            "--tlsv1.2",
+            "--fail", "--silent", "--show-error", "--location",
+            "--max-time", "25",
+            "-H", "Accept: application/vnd.github+json",
+            "-H", "User-Agent: UnLinked",
+            QUESTSTACK_RELEASES_API,
+        ])
+        .creation_flags(crate::win32::CREATE_NO_WINDOW)
+        .output();
+    let api_bytes = match api_out {
+        Ok(o) if o.status.success() => o.stdout,
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            return (
+                false,
+                vec![format!(
+                    "Failed to check QuestStack release ({err}). Download manually: {QUESTSTACK_REPO_URL}"
+                )],
+            );
+        }
+        Err(e) => {
+            return (
+                false,
+                vec![format!(
+                    "curl.exe error ({e}). Download QuestStack manually: {QUESTSTACK_REPO_URL}"
+                )],
+            );
+        }
+    };
+
+    let json: serde_json::Value = match serde_json::from_slice(&api_bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                false,
+                vec![format!(
+                    "Invalid QuestStack release JSON ({e}). Download manually: {QUESTSTACK_REPO_URL}"
+                )],
+            );
+        }
+    };
+    let dl_url = json
+        .get("assets")
+        .and_then(|a| a.as_array())
+        .and_then(|arr| {
+            arr.iter().find_map(|item| {
+                let name = item.get("name")?.as_str()?.to_ascii_lowercase();
+                if name.contains("windows") && name.ends_with(".zip") {
+                    item.get("browser_download_url")?.as_str().map(String::from)
+                } else {
+                    None
+                }
+            })
+        });
+    let Some(dl_url) = dl_url else {
+        return (
+            false,
+            vec![format!(
+                "No Windows x64 zip found in latest QuestStack release. Download manually: {QUESTSTACK_REPO_URL}"
+            )],
+        );
+    };
+    if !is_allowed_queststack_url(&dl_url) {
+        return (
+            false,
+            vec![format!(
+                "Blocked unexpected QuestStack download URL: {dl_url}"
+            )],
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&install_dir);
+    if let Err(e) = std::fs::create_dir_all(&install_dir) {
+        return (false, vec![format!("Failed to create {}: {e}", install_dir.display())]);
+    }
+    let zip_path = install_dir.join("QuestStack-windows-x64.zip");
+    logger::log_event("QUESTSTACK", &format!("Downloading {dl_url}"));
+    let dl_out = std::process::Command::new(&curl)
+        .args([
+            "--proto", "=https",
+            "--proto-redir", "=https",
+            "--tlsv1.2",
+            "--fail", "--silent", "--show-error", "--location",
+            "--max-time", "180",
+            "-o", &zip_path.to_string_lossy(),
+            &dl_url,
+        ])
+        .creation_flags(crate::win32::CREATE_NO_WINDOW)
+        .output();
+    match dl_out {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            let _ = std::fs::remove_file(&zip_path);
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            return (false, vec![format!("QuestStack download failed: {err}")]);
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&zip_path);
+            return (false, vec![format!("QuestStack download error: {e}")]);
+        }
+    }
+
+    let tar_out = std::process::Command::new(&tar)
+        .args([
+            "-xf",
+            &zip_path.to_string_lossy(),
+            "-C",
+            &install_dir.to_string_lossy(),
+        ])
+        .creation_flags(crate::win32::CREATE_NO_WINDOW)
+        .output();
+    let _ = std::fs::remove_file(&zip_path);
+    match tar_out {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            return (false, vec![format!("Failed to extract QuestStack zip: {err}")]);
+        }
+        Err(e) => {
+            return (false, vec![format!("Failed to run tar.exe: {e}")]);
+        }
+    }
+
+    let Some(exe) = find_queststack_exe(&install_dir) else {
+        return (
+            false,
+            vec![format!(
+                "Extracted QuestStack, but no executable was found in {}.",
+                install_dir.display()
+            )],
+        );
+    };
+    logger::log_event("QUESTSTACK", &format!("Extracted and launching {}", exe.display()));
+    match launch_queststack_exe(&exe) {
+        Ok(m) => (true, vec![m]),
+        Err(e) => (false, vec![e]),
+    }
+}
+
 pub fn validate_q1_boot_for_target_hz(
     adb_info: &AdbStatus,
     desired_hz: Option<u32>,
@@ -662,6 +887,14 @@ pub fn install_patch_for_target_with_q1_hz(
                     ),
                 );
                 if !force {
+                    if is_q1_root_missing(&adb_info) {
+                        let msg = format!(
+                            "Meta Quest 1 is not rooted yet. Root it first using QuestStack ({}), then re-check and flash the retimed boot image.",
+                            crate::config::QUESTSTACK_REPO_URL
+                        );
+                        logger::log_event("INSTALL", &msg);
+                        return (false, vec![msg]);
+                    }
                     if let Err(msg) = validate_q1_boot_for_target_hz(&adb_info, q1_target_hz) {
                         logger::log_event("INSTALL", &msg);
                         return (false, vec![msg]);
@@ -1359,7 +1592,48 @@ pub fn inject_hook_action() -> (bool, Vec<String>) {
     }
 }
 
+struct RestartLockGuard {
+    path: std::path::PathBuf,
+}
+
+impl Drop for RestartLockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn try_acquire_restart_lock() -> Option<RestartLockGuard> {
+    let dir = crate::win32::get_oculus_local_dir();
+    let path = dir.join("unlinked_restart.lock");
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if let Ok(modified) = meta.modified() {
+            if let Ok(age) = modified.elapsed() {
+                if age >= std::time::Duration::from_secs(25) {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut f) => {
+            use std::io::Write;
+            let _ = write!(f, "{}", std::process::id());
+            Some(RestartLockGuard { path })
+        }
+        Err(_) => None,
+    }
+}
+
 pub fn restart_link_service_action() -> (bool, Vec<String>) {
+    let Some(_guard) = try_acquire_restart_lock() else {
+        let msg = "OVRService restart already in progress; skipping duplicate request.".to_string();
+        logger::log_event("HOOK", &msg);
+        return (true, vec![msg]);
+    };
     logger::log_event("HOOK", "Starting safe OVRService restart + hook re-inject");
     let cfg = read_ui_hook_config();
     let adb = detect_adb_headset(cfg.adb_path.as_deref());
@@ -2065,5 +2339,47 @@ mod tests {
         assert_eq!(reg.encode_width, Some(2352));
         assert_eq!(reg.hevc, Some(1));
         assert_eq!(reg.num_slices, Some(3));
+    }
+
+    #[test]
+    fn quest1_root_guard_and_queststack_url_allowlist() {
+        use crate::adb::AdbStatus;
+        let disconnected = AdbStatus::default();
+        assert!(!is_q1_root_missing(&disconnected));
+
+        let q1_unrooted = AdbStatus {
+            connected: true,
+            device_code: Some("monterey".to_string()),
+            root_available: false,
+            ..Default::default()
+        };
+        assert!(is_q1_root_missing(&q1_unrooted));
+
+        let q1_rooted = AdbStatus {
+            root_available: true,
+            ..q1_unrooted.clone()
+        };
+        assert!(!is_q1_root_missing(&q1_rooted));
+
+        let q3_unrooted = AdbStatus {
+            connected: true,
+            device_code: Some("eureka".to_string()),
+            root_available: false,
+            ..Default::default()
+        };
+        assert!(!is_q1_root_missing(&q3_unrooted));
+
+        assert!(is_allowed_queststack_url(
+            "https://github.com/starseed12345/QuestStack/releases/download/r5/QuestStack-windows-x64.zip"
+        ));
+        assert!(is_allowed_queststack_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/1234"
+        ));
+        assert!(!is_allowed_queststack_url(
+            "http://github.com/starseed12345/QuestStack/releases/download/r5/QuestStack-windows-x64.zip"
+        ));
+        assert!(!is_allowed_queststack_url(
+            "https://evil.example.com/QuestStack-windows-x64.zip"
+        ));
     }
 }

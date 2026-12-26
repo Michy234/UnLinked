@@ -2,6 +2,7 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense,
     Shape, Stroke, TextureHandle, Vec2,
 };
+use std::cell::Cell;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,21 +16,23 @@ use crate::asar::{
     read_ui_hook_config, save_ui_mode_preference, sync_unlinked_exe_path_if_installed,
 };
 use crate::config::{
-    TargetMode, APP_TITLE, ICON_PNG, MONTEREY_CLUB_NAME, Q1_DISCORD_CHANNEL,
-    Q1_DISCORD_URL, QPRO_OC_URL, QUEST1_PNG, QUEST3_PNG, QUESTPRO_PNG, REPO_URL,
+    TargetMode, APP_TITLE, ICON_DARK_PNG, ICON_LIGHT_PNG, MONTEREY_CLUB_NAME, Q1_DISCORD_CHANNEL,
+    Q1_DISCORD_URL, QPRO_OC_URL, QUEST1_PNG, QUEST3_PNG, QUESTPRO_PNG, QUESTSTACK_REPO_URL,
+    REPO_URL,
 };
 use crate::diagnostics::{diagnose_latest_log, DiagnoseReport};
 use crate::hook::is_watcher_running;
 use crate::logger::export_support_log;
 use crate::ops::{
-    download_adb_action, ensure_forced_five_slices, fix_link_wont_launch, get_full_status,
-    inject_hook_action, install_headset_timing_module, install_patch_for_target,
-    install_patch_for_target_with_q1_hz, query_asw_enabled, quest3_render_height_for_width,
-    remove_patch_for_target, restart_link_service_action, set_asw_action, set_bitrate_action,
-    set_encode_width_action, set_hz_action, set_render_resolution_action, start_watcher_action,
-    stop_watcher_action, validate_q1_boot_for_target_hz, FullStatus, BITRATE_DEFAULT_MBPS,
-    BITRATE_MAX_MBPS, BITRATE_MIN_MBPS, Q3_ENCODE_WIDTH_DEFAULT, Q3_RENDER_WIDTH_MAX,
-    Q3_RENDER_WIDTH_MIN, Q3_RENDER_WIDTH_NATIVE, Q3_SAFE_HZ_CEILING,
+    download_adb_action, download_and_launch_queststack_action, ensure_forced_five_slices,
+    fix_link_wont_launch, get_full_status, inject_hook_action, install_headset_timing_module,
+    install_patch_for_target, install_patch_for_target_with_q1_hz, is_q1_root_missing,
+    query_asw_enabled, quest3_render_height_for_width, remove_patch_for_target,
+    restart_link_service_action, set_asw_action, set_bitrate_action, set_encode_width_action,
+    set_hz_action, set_render_resolution_action, start_watcher_action, stop_watcher_action,
+    validate_q1_boot_for_target_hz, FullStatus, BITRATE_DEFAULT_MBPS, BITRATE_MAX_MBPS,
+    BITRATE_MIN_MBPS, Q3_ENCODE_WIDTH_DEFAULT, Q3_RENDER_WIDTH_MAX, Q3_RENDER_WIDTH_MIN,
+    Q3_RENDER_WIDTH_NATIVE, Q3_SAFE_HZ_CEILING,
 };
 use crate::pred::{
     self, ClientTelemetry, PredConfig, PredPreset, MAX_OFFSET_MS, MIN_OFFSET_MS,
@@ -37,38 +40,118 @@ use crate::pred::{
 use crate::updater::{
     self, DownloadProgress, UpdateInfo,
 };
-use crate::win32::{open_url_in_browser, read_hkcu_remote_headset, reveal_file_in_explorer};
+use crate::win32::{
+    is_windows_light_theme, open_url_in_browser, read_hkcu_remote_headset, reveal_file_in_explorer,
+};
 
-// --- Google Material You (Material Design 3) Tonal Palette (Seed: Periwinkle Indigo) ---
-const MD_BG: Color32 = Color32::from_rgb(0x11, 0x13, 0x18);
-const MD_SURF_LOW: Color32 = Color32::from_rgb(0x19, 0x1c, 0x22);
-const MD_SURF: Color32 = Color32::from_rgb(0x1d, 0x20, 0x27);
-const MD_SURF_HI: Color32 = Color32::from_rgb(0x27, 0x2b, 0x33);
-const MD_SURF_MAX: Color32 = Color32::from_rgb(0x32, 0x36, 0x40);
+// --- Google Material You (Material Design 3) Dynamic Dark/Light Palette (Seed: Periwinkle Indigo) ---
+#[derive(Clone, Copy)]
+struct M3Palette {
+    is_light: bool,
+    bg: Color32,
+    surf_low: Color32,
+    surf: Color32,
+    surf_hi: Color32,
+    surf_max: Color32,
+    primary: Color32,
+    primary_hi: Color32,
+    on_prim: Color32,
+    prim_ctr: Color32,
+    prim_ctr_hi: Color32,
+    on_pctr: Color32,
+    sec_ctr: Color32,
+    on_sctr: Color32,
+    tert_ctr: Color32,
+    on_tctr: Color32,
+    warn_ctr: Color32,
+    on_wctr: Color32,
+    err_ctr: Color32,
+    on_ectr: Color32,
+    text: Color32,
+    text_var: Color32,
+    outline: Color32,
+    badge_red: Color32,
+    hover_tint: Color32,
+    well_selected_hi: Color32,
+}
 
-const MD_PRIMARY: Color32 = Color32::from_rgb(0xab, 0xc7, 0xff);
-const MD_PRIMARY_HI: Color32 = Color32::from_rgb(0xc4, 0xd9, 0xff);
-const MD_ON_PRIM: Color32 = Color32::from_rgb(0x0b, 0x2f, 0x60);
-const MD_PRIM_CTR: Color32 = Color32::from_rgb(0x24, 0x46, 0x78);
-const MD_PRIM_CTR_HI: Color32 = Color32::from_rgb(0x31, 0x58, 0x92);
-const MD_ON_PCTR: Color32 = Color32::from_rgb(0xd7, 0xe3, 0xff);
+const M3_DARK: M3Palette = M3Palette {
+    is_light: false,
+    bg: Color32::from_rgb(0x11, 0x13, 0x18),
+    surf_low: Color32::from_rgb(0x19, 0x1c, 0x22),
+    surf: Color32::from_rgb(0x1d, 0x20, 0x27),
+    surf_hi: Color32::from_rgb(0x27, 0x2b, 0x33),
+    surf_max: Color32::from_rgb(0x32, 0x36, 0x40),
+    primary: Color32::from_rgb(0xab, 0xc7, 0xff),
+    primary_hi: Color32::from_rgb(0xc4, 0xd9, 0xff),
+    on_prim: Color32::from_rgb(0x0b, 0x2f, 0x60),
+    prim_ctr: Color32::from_rgb(0x24, 0x46, 0x78),
+    prim_ctr_hi: Color32::from_rgb(0x31, 0x58, 0x92),
+    on_pctr: Color32::from_rgb(0xd7, 0xe3, 0xff),
+    sec_ctr: Color32::from_rgb(0x3c, 0x47, 0x5a),
+    on_sctr: Color32::from_rgb(0xda, 0xe2, 0xf7),
+    tert_ctr: Color32::from_rgb(0x33, 0x50, 0x43),
+    on_tctr: Color32::from_rgb(0xb8, 0xf1, 0xd4),
+    warn_ctr: Color32::from_rgb(0x53, 0x3f, 0x1b),
+    on_wctr: Color32::from_rgb(0xff, 0xde, 0xa8),
+    err_ctr: Color32::from_rgb(0x5d, 0x2f, 0x2b),
+    on_ectr: Color32::from_rgb(0xff, 0xda, 0xd4),
+    text: Color32::from_rgb(0xe2, 0xe2, 0xe9),
+    text_var: Color32::from_rgb(0xb8, 0xbd, 0xca),
+    outline: Color32::from_rgb(0x43, 0x47, 0x52),
+    badge_red: Color32::from_rgb(0xff, 0xb4, 0xab),
+    hover_tint: Color32::WHITE,
+    well_selected_hi: Color32::from_rgb(0x3a, 0x67, 0xa8),
+};
 
-const MD_SEC_CTR: Color32 = Color32::from_rgb(0x3c, 0x47, 0x5a);
-const MD_ON_SCTR: Color32 = Color32::from_rgb(0xda, 0xe2, 0xf7);
+const M3_LIGHT: M3Palette = M3Palette {
+    is_light: true,
+    bg: Color32::from_rgb(0xf8, 0xf9, 0xfd),
+    surf_low: Color32::from_rgb(0xf0, 0xf2, 0xf9),
+    surf: Color32::from_rgb(0xe9, 0xec, 0xf5),
+    surf_hi: Color32::from_rgb(0xdf, 0xe4, 0xf0),
+    surf_max: Color32::from_rgb(0xd3, 0xda, 0xe9),
+    primary: Color32::from_rgb(0x2f, 0x5c, 0xa8),
+    primary_hi: Color32::from_rgb(0x24, 0x4a, 0x8d),
+    on_prim: Color32::WHITE,
+    prim_ctr: Color32::from_rgb(0xd7, 0xe3, 0xff),
+    prim_ctr_hi: Color32::from_rgb(0xc4, 0xd7, 0xff),
+    on_pctr: Color32::from_rgb(0x0a, 0x24, 0x50),
+    sec_ctr: Color32::from_rgb(0xdc, 0xe2, 0xf0),
+    on_sctr: Color32::from_rgb(0x1b, 0x26, 0x38),
+    tert_ctr: Color32::from_rgb(0xc8, 0xf1, 0xda),
+    on_tctr: Color32::from_rgb(0x0b, 0x38, 0x24),
+    warn_ctr: Color32::from_rgb(0xff, 0xe2, 0xa8),
+    on_wctr: Color32::from_rgb(0x47, 0x2f, 0x00),
+    err_ctr: Color32::from_rgb(0xff, 0xda, 0xd6),
+    on_ectr: Color32::from_rgb(0x5c, 0x18, 0x14),
+    text: Color32::from_rgb(0x1a, 0x1c, 0x22),
+    text_var: Color32::from_rgb(0x4a, 0x4f, 0x5e),
+    outline: Color32::from_rgb(0x7a, 0x80, 0x90),
+    badge_red: Color32::from_rgb(0xba, 0x1a, 0x1a),
+    hover_tint: Color32::BLACK,
+    well_selected_hi: Color32::from_rgb(0xb4, 0xcc, 0xff),
+};
 
-const MD_TERT_CTR: Color32 = Color32::from_rgb(0x33, 0x50, 0x43);
-const MD_ON_TCTR: Color32 = Color32::from_rgb(0xb8, 0xf1, 0xd4);
+thread_local! {
+    static CURRENT_LIGHT: Cell<bool> = const { Cell::new(false) };
+}
 
-const MD_WARN_CTR: Color32 = Color32::from_rgb(0x53, 0x3f, 0x1b);
-const MD_ON_WCTR: Color32 = Color32::from_rgb(0xff, 0xde, 0xa8);
+fn pal() -> M3Palette {
+    CURRENT_LIGHT.with(|c| if c.get() { M3_LIGHT } else { M3_DARK })
+}
 
-const MD_ERR_CTR: Color32 = Color32::from_rgb(0x5d, 0x2f, 0x2b);
-const MD_ON_ECTR: Color32 = Color32::from_rgb(0xff, 0xda, 0xd4);
+fn set_palette_light(light: bool) {
+    CURRENT_LIGHT.with(|c| c.set(light));
+}
 
-const MD_TEXT: Color32 = Color32::from_rgb(0xe2, 0xe2, 0xe9);
-const MD_TEXT_VAR: Color32 = Color32::from_rgb(0xb8, 0xbd, 0xca);
-const MD_OUTLINE: Color32 = Color32::from_rgb(0x43, 0x47, 0x52);
-const MD_BADGE_RED: Color32 = Color32::from_rgb(0xff, 0xb4, 0xab);
+fn icon_bytes_for_theme(light: bool) -> &'static [u8] {
+    if light {
+        ICON_LIGHT_PNG
+    } else {
+        ICON_DARK_PNG
+    }
+}
 
 const WIN_W: f32 = 940.0;
 const WIN_H: f32 = 592.0;
@@ -394,10 +477,13 @@ pub struct UnLinkedApp {
     q3_auto_error: Option<String>,
     q3_stage_changed_at: Instant,
     q3_show_in_app_panel: bool,
+    q3_watcher_prompt_dismissed: bool,
 
     // Quest 1 Boot-Image Guard State
     q1_selected_hz: u32,
-    q1_seg_anim: f32,
+    q1_seg_from: f32,
+    q1_seg_to: f32,
+    q1_seg_at: Instant,
 
     // Background & Status
     tx: Sender<BgEvent>,
@@ -415,8 +501,11 @@ pub struct UnLinkedApp {
     update_ready_path: Option<PathBuf>,
     update_checked_auto: bool,
 
-    // Assets
-    icon_tex: Option<TextureHandle>,
+    // Assets & System Theme
+    is_light: bool,
+    last_theme_poll: Instant,
+    icon_dark_tex: Option<TextureHandle>,
+    icon_light_tex: Option<TextureHandle>,
     q1_tex: Option<TextureHandle>,
     qpro_tex: Option<TextureHandle>,
     q3_tex: Option<TextureHandle>,
@@ -458,12 +547,15 @@ impl UnLinkedApp {
         initial_advanced: bool,
         initial_ui_mode: Option<&str>,
     ) -> Self {
-        apply_material_you_style(&cc.egui_ctx);
+        let is_light = is_windows_light_theme();
+        set_palette_light(is_light);
+        apply_material_you_style(&cc.egui_ctx, is_light);
         sync_unlinked_exe_path_if_installed();
         let ui_mode = resolve_initial_ui_mode(initial_ui_mode, initial_mode, initial_advanced)
             .unwrap_or(UiControlMode::MetaLink);
 
-        let icon_tex = load_tex(&cc.egui_ctx, "m3-icon", ICON_PNG);
+        let icon_dark_tex = load_tex(&cc.egui_ctx, "m3-icon-dark", ICON_DARK_PNG);
+        let icon_light_tex = load_tex(&cc.egui_ctx, "m3-icon-light", ICON_LIGHT_PNG);
         let q1_tex = load_tex(&cc.egui_ctx, "m3-q1", QUEST1_PNG);
         let qpro_tex = load_tex(&cc.egui_ctx, "m3-qpro", QUESTPRO_PNG);
         let q3_tex = load_tex(&cc.egui_ctx, "m3-q3", QUEST3_PNG);
@@ -540,8 +632,11 @@ impl UnLinkedApp {
             q3_auto_error: None,
             q3_stage_changed_at: now,
             q3_show_in_app_panel: initial_advanced && ui_mode == UiControlMode::UnLinkedApp,
+            q3_watcher_prompt_dismissed: false,
             q1_selected_hz: 90,
-            q1_seg_anim: 0.0,
+            q1_seg_from: 0.0,
+            q1_seg_to: 0.0,
+            q1_seg_at: now - Duration::from_secs(5),
             tx,
             rx,
             busy: BusyKind::Idle,
@@ -554,7 +649,10 @@ impl UnLinkedApp {
             update_progress: None,
             update_ready_path: None,
             update_checked_auto: false,
-            icon_tex,
+            is_light,
+            last_theme_poll: now,
+            icon_dark_tex,
+            icon_light_tex,
             q1_tex,
             qpro_tex,
             q3_tex,
@@ -638,6 +736,7 @@ impl UnLinkedApp {
         self.q3_auto_error = None;
         self.q3_auto_started_for_visit = false;
         self.q3_show_in_app_panel = false;
+        self.q3_watcher_prompt_dismissed = false;
         if mode == TargetMode::Quest3 {
             let _ = ensure_forced_five_slices();
             self.maybe_start_q3_auto_setup(ctx);
@@ -645,11 +744,14 @@ impl UnLinkedApp {
             if let Some(st) = &self.status {
                 if st.adb.q1_boot_kind == Quest1BootKind::Hz104 {
                     self.q1_selected_hz = 104;
-                    self.q1_seg_anim = 1.0;
+                    self.q1_seg_from = 1.0;
+                    self.q1_seg_to = 1.0;
                 } else {
                     self.q1_selected_hz = 90;
-                    self.q1_seg_anim = 0.0;
+                    self.q1_seg_from = 0.0;
+                    self.q1_seg_to = 0.0;
                 }
+                self.q1_seg_at = Instant::now() - Duration::from_secs(5);
             }
         }
     }
@@ -904,6 +1006,7 @@ impl UnLinkedApp {
                         if title == "Uninstall Patch" {
                             self.q3_auto_stage = Q3AutoStage::Idle;
                             self.q3_auto_started_for_visit = false;
+                            self.q3_watcher_prompt_dismissed = false;
                         }
                         self.show_toast(true, format!("{title} done"));
                     } else {
@@ -1005,12 +1108,8 @@ impl UnLinkedApp {
             self.in_app_switch_anim = target_sw;
         }
 
-        let target_seg = if self.q1_selected_hz == 104 { 1.0 } else { 0.0 };
-        if (self.q1_seg_anim - target_seg).abs() > 0.004 {
-            self.q1_seg_anim += (target_seg - self.q1_seg_anim) * (dt * 13.0).min(1.0);
+        if self.q1_seg_at.elapsed().as_secs_f32() < 0.30 {
             animating = true;
-        } else {
-            self.q1_seg_anim = target_seg;
         }
 
         if self.app_start_at.elapsed().as_secs_f32() < 0.85
@@ -1077,26 +1176,36 @@ impl UnLinkedApp {
     // --- Material 3 Navigation Rail ---
     fn render_rail(&mut self, ui: &mut egui::Ui) {
         let rail_rect = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(rail_rect, CornerRadius::ZERO, MD_SURF_LOW);
+        ui.painter().rect_filled(rail_rect, CornerRadius::ZERO, pal().surf_low);
 
         let rx = rail_rect.center().x;
         let top = rail_rect.top();
         let bot = rail_rect.bottom();
 
-        // App Logo (clickable -> returns to Home / Devices)
-        let logo_rect = Rect::from_center_size(Pos2::new(rx, top + 40.0), Vec2::splat(42.0));
+        // App Logo — Split Visor follows Windows dark/light theme (clickable -> Home)
+        let logo_rect = Rect::from_center_size(Pos2::new(rx, top + 42.0), Vec2::splat(46.0));
         let logo_resp = ui.interact(logo_rect, ui.make_persistent_id("m3_logo_home"), Sense::click());
         let logo_hov = ui.ctx().animate_bool_with_time(logo_resp.id, logo_resp.hovered(), 0.18);
         if logo_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let logo_bg = lerp_color(MD_SURF_HI, MD_PRIM_CTR, logo_hov);
-        ui.painter()
-            .rect_filled(logo_rect, CornerRadius::same(13), logo_bg);
-        if let Some(ref tex) = self.icon_tex {
+        if logo_hov > 0.01 {
+            ui.painter().rect_filled(
+                logo_rect.expand(4.0),
+                CornerRadius::same(16),
+                with_alpha(pal().primary, 0.12 * logo_hov),
+            );
+        }
+        let active_icon = if self.is_light {
+            self.icon_light_tex.as_ref().or(self.icon_dark_tex.as_ref())
+        } else {
+            self.icon_dark_tex.as_ref().or(self.icon_light_tex.as_ref())
+        };
+        if let Some(tex) = active_icon {
+            let draw_r = logo_rect.expand(1.5 * logo_hov);
             ui.painter().image(
                 tex.id(),
-                logo_rect.shrink(6.0),
+                draw_r,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
@@ -1111,6 +1220,7 @@ impl UnLinkedApp {
             self.q3_show_in_app_panel = false;
             self.q3_auto_error = None;
             self.q3_auto_started_for_visit = false;
+            self.q3_watcher_prompt_dismissed = false;
         }
 
         let item_ys = [top + 114.0, top + 190.0, top + 266.0, bot - 58.0];
@@ -1128,7 +1238,7 @@ impl UnLinkedApp {
         let pill_y = lerp(y_from, y_to, anim_u);
         let pill_rect = Rect::from_center_size(Pos2::new(rx, pill_y), Vec2::new(56.0, 32.0));
         ui.painter()
-            .rect_filled(pill_rect, CornerRadius::same(16), MD_PRIM_CTR);
+            .rect_filled(pill_rect, CornerRadius::same(16), pal().prim_ctr);
 
         let has_update = self
             .update_info
@@ -1148,13 +1258,13 @@ impl UnLinkedApp {
                 ui.painter().rect_filled(
                     Rect::from_center_size(Pos2::new(rx, cy), Vec2::new(56.0, 32.0)),
                     CornerRadius::same(16),
-                    with_alpha(MD_TEXT, 0.09 * hov_t),
+                    with_alpha(pal().text, 0.09 * hov_t),
                 );
             }
             let col = if is_on {
-                MD_ON_PCTR
+                pal().on_pctr
             } else {
-                lerp_color(MD_TEXT_VAR, MD_TEXT, hov_t)
+                lerp_color(pal().text_var, pal().text, hov_t)
             };
             let p = ui.painter();
             match tab {
@@ -1173,7 +1283,7 @@ impl UnLinkedApp {
                     p.line_segment([Pos2::new(rx + 5.0, cy), Pos2::new(rx, cy + 5.0)], Stroke::new(1.8_f32, col));
                     p.line_segment([Pos2::new(rx - 7.0, cy + 8.0), Pos2::new(rx + 7.0, cy + 8.0)], Stroke::new(1.8_f32, col));
                     if has_update && self.active_tab != NavTab::Updates {
-                        p.circle_filled(Pos2::new(rx + 16.0, cy - 9.0), 4.0, MD_BADGE_RED);
+                        p.circle_filled(Pos2::new(rx + 16.0, cy - 9.0), 4.0, pal().badge_red);
                     }
                 }
                 NavTab::Credits => {
@@ -1205,7 +1315,7 @@ impl UnLinkedApp {
                 egui::Align2::CENTER_CENTER,
                 *label,
                 FontId::proportional(10.5),
-                if is_on { MD_TEXT } else { MD_TEXT_VAR },
+                if is_on { pal().text } else { pal().text_var },
             );
 
             if resp.clicked() {
@@ -1222,19 +1332,19 @@ impl UnLinkedApp {
                 RichText::new(APP_TITLE)
                     .size(28.0)
                     .strong()
-                    .color(MD_TEXT),
+                    .color(pal().text),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (bg, fg, txt) = match self.status.as_ref().map(|s| &s.adb) {
-                    None => (MD_SURF_HI, MD_TEXT_VAR, "Checking USB...".to_string()),
-                    Some(a) if !a.adb_found => (MD_WARN_CTR, MD_ON_WCTR, "ADB missing".to_string()),
+                    None => (pal().surf_hi, pal().text_var, "Checking USB...".to_string()),
+                    Some(a) if !a.adb_found => (pal().warn_ctr, pal().on_wctr, "ADB missing".to_string()),
                     Some(a) if a.connected && a.supported => (
-                        MD_TERT_CTR,
-                        MD_ON_TCTR,
+                        pal().tert_ctr,
+                        pal().on_tctr,
                         format!("{} · USB", a.device_name.as_deref().unwrap_or("Headset")),
                     ),
-                    Some(a) if a.connected => (MD_ERR_CTR, MD_ON_ECTR, "Unsupported USB".to_string()),
-                    Some(_) => (MD_SURF_HI, MD_TEXT_VAR, "No USB headset".to_string()),
+                    Some(a) if a.connected => (pal().err_ctr, pal().on_ectr, "Unsupported USB".to_string()),
+                    Some(_) => (pal().surf_hi, pal().text_var, "No USB headset".to_string()),
                 };
                 if m3_status_chip(ui, &txt, bg, fg).clicked() {
                     self.spawn_refresh_status(ctx);
@@ -1294,9 +1404,9 @@ impl UnLinkedApp {
                 let base_shift = base_rect.translate(Vec2::new(0.0, rise + lift));
                 let rect = Rect::from_center_size(base_shift.center(), base_shift.size() * scale);
                 let fill = if selected {
-                    lerp_color(MD_PRIM_CTR, MD_PRIM_CTR_HI, hov_t)
+                    lerp_color(pal().prim_ctr, pal().prim_ctr_hi, hov_t)
                 } else {
-                    lerp_color(MD_SURF, MD_SURF_HI, hov_t)
+                    lerp_color(pal().surf, pal().surf_hi, hov_t)
                 };
                 let p = ui.painter();
                 p.rect_filled(rect, CornerRadius::same(26), fill);
@@ -1307,9 +1417,9 @@ impl UnLinkedApp {
                     Pos2::new(rect.right() - 14.0, rect.top() + rect.height() * 0.58),
                 );
                 let well_fill = if selected {
-                    lerp_color(MD_PRIM_CTR_HI, Color32::from_rgb(0x3a, 0x67, 0xa8), hov_t)
+                    lerp_color(pal().prim_ctr_hi, pal().well_selected_hi, hov_t)
                 } else {
-                    lerp_color(MD_SURF_HI, MD_SURF_MAX, hov_t)
+                    lerp_color(pal().surf_hi, pal().surf_max, hov_t)
                 };
                 p.rect_filled(well, CornerRadius::same(20), well_fill);
                 if let Some(tex) = self.headset_tex(*mode) {
@@ -1329,13 +1439,13 @@ impl UnLinkedApp {
                         Pos2::new(rect.right() - 82.0, rect.top() + 24.0),
                         Vec2::new(58.0, 22.0),
                     );
-                    p.rect_filled(badge, CornerRadius::same(11), MD_TERT_CTR);
+                    p.rect_filled(badge, CornerRadius::same(11), pal().tert_ctr);
                     p.text(
                         badge.center(),
                         egui::Align2::CENTER_CENTER,
                         "Active",
                         FontId::proportional(10.5),
-                        MD_ON_TCTR,
+                        pal().on_tctr,
                     );
                 }
 
@@ -1344,7 +1454,7 @@ impl UnLinkedApp {
                     egui::Align2::CENTER_CENTER,
                     *title,
                     FontId::proportional(20.0),
-                    if selected { MD_ON_PCTR } else { MD_TEXT },
+                    if selected { pal().on_pctr } else { pal().text },
                 );
 
                 let hz_pill = Rect::from_center_size(
@@ -1354,14 +1464,14 @@ impl UnLinkedApp {
                 p.rect_filled(
                     hz_pill,
                     CornerRadius::same(14),
-                    if selected { MD_PRIMARY } else { MD_SURF_MAX },
+                    if selected { pal().primary } else { pal().surf_max },
                 );
                 p.text(
                     hz_pill.center(),
                     egui::Align2::CENTER_CENTER,
                     *hz,
                     FontId::proportional(12.0),
-                    if selected { MD_ON_PRIM } else { MD_TEXT_VAR },
+                    if selected { pal().on_prim } else { pal().text_var },
                 );
 
                 p.text(
@@ -1369,12 +1479,12 @@ impl UnLinkedApp {
                     egui::Align2::CENTER_CENTER,
                     *note,
                     FontId::proportional(11.5),
-                    if selected { MD_ON_PCTR } else { MD_TEXT_VAR },
+                    if selected { pal().on_pctr } else { pal().text_var },
                 );
 
                 let rid = ui.make_persistent_id(("m3_card", idx));
                 self.trigger_ripple(rid, &resp);
-                self.paint_ripple(ui, rid, rect, 26, MD_PRIMARY);
+                self.paint_ripple(ui, rid, rect, 26, pal().primary);
 
                 if resp.clicked() {
                     picked = Some(*mode);
@@ -1397,15 +1507,16 @@ impl UnLinkedApp {
 
         // Top nav
         ui.horizontal(|ui| {
-            if m3_text_btn(ui, "<  Devices", MD_TEXT_VAR).clicked() {
+            if m3_text_btn(ui, "<  Devices", pal().text_var).clicked() {
                 self.selected_mode = None;
                 self.q3_auto_started_for_visit = false;
                 self.q3_auto_error = None;
+                self.q3_watcher_prompt_dismissed = false;
                 self.tab_switch_at = Instant::now();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.ui_mode == UiControlMode::UnLinkedApp {
-                    if m3_tonal_pill_btn(ui, "In-App Controls", MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
+                    if m3_tonal_pill_btn(ui, "In-App Controls", pal().sec_ctr, pal().on_sctr, true).clicked() {
                         self.q3_show_in_app_panel = true;
                     }
                 }
@@ -1422,8 +1533,8 @@ impl UnLinkedApp {
                 ui.add_space(14.0);
             }
             ui.vertical(|ui| {
-                ui.label(RichText::new("Meta Quest 3").size(26.0).strong().color(MD_TEXT));
-                ui.label(RichText::new("144 – 240 Hz · No root").size(12.5).color(MD_TEXT_VAR));
+                ui.label(RichText::new("Meta Quest 3").size(26.0).strong().color(pal().text));
+                ui.label(RichText::new("144 – 240 Hz · No root").size(12.5).color(pal().text_var));
             });
         });
 
@@ -1452,9 +1563,9 @@ impl UnLinkedApp {
         ui.horizontal(|ui| {
             ui.add_space(pad_x);
             let card_bg = match self.q3_auto_stage {
-                Q3AutoStage::Done => MD_TERT_CTR,
-                Q3AutoStage::Failed => MD_ERR_CTR,
-                _ => MD_SURF_HI,
+                Q3AutoStage::Done => pal().tert_ctr,
+                Q3AutoStage::Failed => pal().err_ctr,
+                _ => pal().surf_hi,
             };
             egui::Frame::new()
                 .fill(card_bg)
@@ -1466,32 +1577,32 @@ impl UnLinkedApp {
                         let age = self.q3_stage_changed_at.elapsed().as_secs_f32();
                         match self.q3_auto_stage {
                             Q3AutoStage::Idle | Q3AutoStage::RunningPatch => {
-                                ui.label(RichText::new("Step 1 of 3").size(12.0).strong().color(MD_PRIMARY));
+                                ui.label(RichText::new("Step 1 of 3").size(12.0).strong().color(pal().primary));
                                 ui.add_space(6.0);
-                                ui.label(RichText::new("Patching Meta Horizon Link").size(24.0).strong().color(MD_TEXT));
+                                ui.label(RichText::new("Patching Meta Horizon Link").size(24.0).strong().color(pal().text));
                                 ui.add_space(8.0);
-                                ui.label(RichText::new("Applying patch automatically...").size(13.0).color(MD_TEXT_VAR));
+                                ui.label(RichText::new("Applying patch automatically...").size(13.0).color(pal().text_var));
                                 ui.add_space(22.0);
-                                self.paint_indeterminate_wave(ui, 260.0, MD_PRIMARY, age);
+                                self.paint_indeterminate_wave(ui, 260.0, pal().primary, age);
                             }
                             Q3AutoStage::RunningHook => {
-                                ui.label(RichText::new("Step 2 of 3").size(12.0).strong().color(MD_PRIMARY));
+                                ui.label(RichText::new("Step 2 of 3").size(12.0).strong().color(pal().primary));
                                 ui.add_space(6.0);
-                                ui.label(RichText::new("Enabling High-Hz Mode").size(24.0).strong().color(MD_TEXT));
+                                ui.label(RichText::new("Enabling High-Hz Mode").size(24.0).strong().color(pal().text));
                                 ui.add_space(8.0);
-                                ui.label(RichText::new("Starting timing hook automatically...").size(13.0).color(MD_TEXT_VAR));
+                                ui.label(RichText::new("Starting timing hook automatically...").size(13.0).color(pal().text_var));
                                 ui.add_space(22.0);
-                                self.paint_indeterminate_wave(ui, 260.0, MD_PRIMARY, age);
+                                self.paint_indeterminate_wave(ui, 260.0, pal().primary, age);
                             }
                             Q3AutoStage::Done => {
-                                ui.label(RichText::new("Step 3 of 3").size(12.0).strong().color(MD_ON_TCTR));
+                                ui.label(RichText::new("Step 3 of 3").size(12.0).strong().color(pal().on_tctr));
                                 ui.add_space(6.0);
-                                ui.label(RichText::new("You're all set").size(26.0).strong().color(MD_ON_TCTR));
+                                ui.label(RichText::new("You're all set").size(26.0).strong().color(pal().on_tctr));
                                 ui.add_space(8.0);
                                 ui.label(
                                     RichText::new("Manage refresh rate and settings inside Meta Horizon Link.")
                                         .size(13.5)
-                                        .color(MD_ON_TCTR),
+                                        .color(pal().on_tctr),
                                 );
                                 ui.add_space(22.0);
                                 let mut remove_now = false;
@@ -1504,11 +1615,11 @@ impl UnLinkedApp {
                                     |ui| {
                                         ui.spacing_mut().item_spacing.x = 0.0;
                                         ui.add_space(left_pad);
-                                        if m3_tonal_pill_btn_fixed(ui, "Restart Link", 132.0, MD_ON_TCTR, MD_TERT_CTR, !self.is_busy()).clicked() {
+                                        if m3_tonal_pill_btn_fixed(ui, "Restart Link", 132.0, pal().on_tctr, pal().tert_ctr, !self.is_busy()).clicked() {
                                             restart_now = true;
                                         }
                                         ui.add_space(12.0);
-                                        if m3_tonal_pill_btn_fixed(ui, "Remove Patch", 132.0, MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                                        if m3_tonal_pill_btn_fixed(ui, "Remove Patch", 132.0, pal().sec_ctr, pal().on_sctr, !self.is_busy()).clicked() {
                                             remove_now = true;
                                         }
                                     },
@@ -1524,15 +1635,15 @@ impl UnLinkedApp {
                                 }
                             }
                             Q3AutoStage::Failed => {
-                                ui.label(RichText::new("Action needed").size(12.0).strong().color(MD_ON_ECTR));
+                                ui.label(RichText::new("Action needed").size(12.0).strong().color(pal().on_ectr));
                                 ui.add_space(6.0);
-                                ui.label(RichText::new("Setup couldn't finish").size(23.0).strong().color(MD_ON_ECTR));
+                                ui.label(RichText::new("Setup couldn't finish").size(23.0).strong().color(pal().on_ectr));
                                 ui.add_space(8.0);
                                 let err = self
                                     .q3_auto_error
                                     .as_deref()
                                     .unwrap_or("Check Diagnostics for details.");
-                                ui.label(RichText::new(err).size(12.5).color(MD_ON_ECTR));
+                                ui.label(RichText::new(err).size(12.5).color(pal().on_ectr));
                                 ui.add_space(20.0);
                                 let row_w = 264.0_f32;
                                 let left_pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
@@ -1548,7 +1659,7 @@ impl UnLinkedApp {
                                             self.maybe_start_q3_auto_setup(ctx);
                                         }
                                         ui.add_space(12.0);
-                                        if m3_tonal_pill_btn_fixed(ui, "Diagnostics", 126.0, MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
+                                        if m3_tonal_pill_btn_fixed(ui, "Diagnostics", 126.0, pal().sec_ctr, pal().on_sctr, true).clicked() {
                                             self.switch_tab(NavTab::Options);
                                             self.show_diagnostics_view = true;
                                         }
@@ -1560,11 +1671,85 @@ impl UnLinkedApp {
                 });
         });
 
+        // Prompt to enable Auto-Enable Watcher at the end of Quest 3 setup
+        if self.q3_auto_stage == Q3AutoStage::Done {
+            let watcher_on = self.status.as_ref().is_some_and(|s| s.hook.watcher_running);
+            if watcher_on {
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(pad_x);
+                    egui::Frame::new()
+                        .fill(pal().surf)
+                        .corner_radius(CornerRadius::same(22))
+                        .inner_margin(egui::Margin::symmetric(22, 14))
+                        .show(ui, |ui| {
+                            ui.set_width(card_w - 44.0);
+                            ui.horizontal(|ui| {
+                                let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                ui.painter().circle_filled(dot_rect.center(), 4.2, pal().on_tctr);
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Watcher active — keeps high-Hz enabled automatically")
+                                        .size(12.5)
+                                        .color(pal().text),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if m3_tonal_pill_btn(ui, "Stop", pal().surf_max, pal().text_var, !self.is_busy()).clicked() {
+                                        self.spawn_action(ctx, "Auto-Enable", "Stopping...", |_, _| {
+                                            stop_watcher_action()
+                                        });
+                                    }
+                                });
+                            });
+                        });
+                });
+            } else if !self.q3_watcher_prompt_dismissed {
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(pad_x);
+                    egui::Frame::new()
+                        .fill(pal().prim_ctr)
+                        .corner_radius(CornerRadius::same(22))
+                        .inner_margin(egui::Margin::symmetric(22, 16))
+                        .show(ui, |ui| {
+                            ui.set_width(card_w - 44.0);
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new("Enable Watcher?")
+                                            .size(15.0)
+                                            .strong()
+                                            .color(pal().on_pctr),
+                                    );
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new("Auto-enables high-Hz every time Meta Horizon Link starts.")
+                                            .size(12.0)
+                                            .color(with_alpha(pal().on_pctr, 0.85)),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if m3_filled_pill_btn(ui, "Enable", 92.0, !self.is_busy()).clicked() {
+                                        self.spawn_action(ctx, "Auto-Enable", "Starting...", |_, _| {
+                                            start_watcher_action()
+                                        });
+                                    }
+                                    ui.add_space(8.0);
+                                    if m3_tonal_pill_btn(ui, "Not now", pal().sec_ctr, pal().on_sctr, !self.is_busy()).clicked() {
+                                        self.q3_watcher_prompt_dismissed = true;
+                                    }
+                                });
+                            });
+                        });
+                });
+            }
+        }
+
         // Subtle ADB helper only if ADB is actually missing
         if self.status.as_ref().is_some_and(|s| !s.adb.adb_found) {
             ui.add_space(16.0);
             ui.vertical_centered(|ui| {
-                if m3_tonal_pill_btn(ui, "Download ADB (platform-tools)", MD_WARN_CTR, MD_ON_WCTR, !self.is_busy()).clicked() {
+                if m3_tonal_pill_btn(ui, "Download ADB (platform-tools)", pal().warn_ctr, pal().on_wctr, !self.is_busy()).clicked() {
                     self.spawn_action(ctx, "Download ADB", "Downloading ADB...", |_, _| {
                         download_adb_action()
                     });
@@ -1583,25 +1768,25 @@ impl UnLinkedApp {
             let x0 = cx + (i as f32 - 1.0) * 124.0 + 18.0;
             let x1 = cx + (i as f32) * 124.0 - 18.0;
             let done = all_done || i < active_idx;
-            p.line_segment([Pos2::new(x0, cy), Pos2::new(x1, cy)], Stroke::new(4.0_f32, if done { MD_ON_TCTR } else { MD_SURF_MAX }));
+            p.line_segment([Pos2::new(x0, cy), Pos2::new(x1, cy)], Stroke::new(4.0_f32, if done { pal().on_tctr } else { pal().surf_max }));
         }
         for i in 0..3 {
             let px = cx + (i as f32 - 1.0) * 124.0;
             let done = all_done || i < active_idx;
             let now = !all_done && i == active_idx;
             let fill = if done {
-                MD_TERT_CTR
+                pal().tert_ctr
             } else if now {
-                MD_PRIMARY
+                pal().primary
             } else {
-                MD_SURF_MAX
+                pal().surf_max
             };
             let fg = if done {
-                MD_ON_TCTR
+                pal().on_tctr
             } else if now {
-                MD_ON_PRIM
+                pal().on_prim
             } else {
-                MD_TEXT_VAR
+                pal().text_var
             };
             p.circle_filled(Pos2::new(px, cy), 16.0, fill);
             if done {
@@ -1629,7 +1814,7 @@ impl UnLinkedApp {
     // --- Optional In-App Quest 3 Controls (only when user turns on In-App Control UI in Options!) ---
     fn render_q3_in_app_controls(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if m3_text_btn(ui, "<  Quest 3 Setup", MD_TEXT_VAR).clicked() {
+            if m3_text_btn(ui, "<  Quest 3 Setup", pal().text_var).clicked() {
                 self.q3_show_in_app_panel = false;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1638,9 +1823,9 @@ impl UnLinkedApp {
                         .size(12.0)
                         .strong()
                         .color(if self.pred_active_hz > Q3_SAFE_HZ_CEILING {
-                            MD_ON_WCTR
+                            pal().on_wctr
                         } else {
-                            MD_PRIMARY
+                            pal().primary
                         }),
                 );
             });
@@ -1648,14 +1833,14 @@ impl UnLinkedApp {
         ui.add_space(12.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
             // Refresh Rate
-            m3_tonal_card(MD_SURF).show(ui, |ui| {
-                ui.label(RichText::new("Refresh Rate").size(15.0).strong().color(MD_TEXT));
+            m3_tonal_card(pal().surf).show(ui, |ui| {
+                ui.label(RichText::new("Refresh Rate").size(15.0).strong().color(pal().text));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     for hz in [120u32, 144, 165, 200, 207, 240] {
                         let sel = self.pred_active_hz == hz;
-                        let bg = if sel { MD_PRIMARY } else { MD_SURF_MAX };
-                        let fg = if sel { MD_ON_PRIM } else { MD_TEXT };
+                        let bg = if sel { pal().primary } else { pal().surf_max };
+                        let fg = if sel { pal().on_prim } else { pal().text };
                         if m3_tonal_pill_btn(ui, &format!("{hz} Hz"), bg, fg, !self.is_busy()).clicked() {
                             self.spawn_action(ctx, "Refresh Rate", "Applying...", move |_, adb| {
                                 set_hz_action(hz, adb)
@@ -1670,7 +1855,7 @@ impl UnLinkedApp {
                             .desired_width(68.0)
                             .hint_text("165"),
                     );
-                    if m3_tonal_pill_btn(ui, "Apply Custom Hz", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                    if m3_tonal_pill_btn(ui, "Apply Custom Hz", pal().sec_ctr, pal().on_sctr, !self.is_busy()).clicked() {
                         if let Ok(hz) = self.custom_hz_input.trim().parse::<u32>() {
                             self.spawn_action(ctx, "Custom Hz", "Applying...", move |_, adb| {
                                 set_hz_action(hz, adb)
@@ -1682,18 +1867,18 @@ impl UnLinkedApp {
             ui.add_space(10.0);
 
             // Stream Quality
-            m3_tonal_card(MD_SURF).show(ui, |ui| {
-                ui.label(RichText::new("Stream Quality (H.264 · 5 slices)").size(15.0).strong().color(MD_TEXT));
+            m3_tonal_card(pal().surf).show(ui, |ui| {
+                ui.label(RichText::new("Stream Quality (H.264 · 5 slices)").size(15.0).strong().color(pal().text));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Render Width:").size(12.0).color(MD_TEXT_VAR));
+                    ui.label(RichText::new("Render Width:").size(12.0).color(pal().text_var));
                     for (lbl, wopt) in [("Auto", None), ("3104", Some(3104)), ("4128", Some(4128)), ("4864", Some(4864))] {
                         let sel = (self.app_width_auto && wopt.is_none()) || (!self.app_width_auto && wopt == Some(self.app_width));
                         if m3_tonal_pill_btn(
                             ui,
                             lbl,
-                            if sel { MD_PRIMARY } else { MD_SURF_MAX },
-                            if sel { MD_ON_PRIM } else { MD_TEXT },
+                            if sel { pal().primary } else { pal().surf_max },
+                            if sel { pal().on_prim } else { pal().text },
                             !self.is_busy(),
                         )
                         .clicked()
@@ -1710,14 +1895,14 @@ impl UnLinkedApp {
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Encode Width:").size(12.0).color(MD_TEXT_VAR));
+                    ui.label(RichText::new("Encode Width:").size(12.0).color(pal().text_var));
                     for (lbl, wopt) in [("Auto", None), ("2784", Some(2784)), ("3104", Some(3104)), ("3664", Some(3664)), ("4096", Some(4096))] {
                         let sel = self.encode_width_opt == wopt;
                         if m3_tonal_pill_btn(
                             ui,
                             lbl,
-                            if sel { MD_PRIMARY } else { MD_SURF_MAX },
-                            if sel { MD_ON_PRIM } else { MD_TEXT },
+                            if sel { pal().primary } else { pal().surf_max },
+                            if sel { pal().on_prim } else { pal().text },
                             !self.is_busy(),
                         )
                         .clicked()
@@ -1731,9 +1916,9 @@ impl UnLinkedApp {
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Bitrate:").size(12.0).color(MD_TEXT_VAR));
+                    ui.label(RichText::new("Bitrate:").size(12.0).color(pal().text_var));
                     ui.add(egui::Slider::new(&mut self.bitrate_mbps, BITRATE_MIN_MBPS..=BITRATE_MAX_MBPS).suffix(" Mbps"));
-                    if m3_tonal_pill_btn(ui, "Apply", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                    if m3_tonal_pill_btn(ui, "Apply", pal().sec_ctr, pal().on_sctr, !self.is_busy()).clicked() {
                         let b = self.bitrate_mbps;
                         self.spawn_action(ctx, "Bitrate", "Saving...", move |_, _| {
                             set_bitrate_action(b)
@@ -1743,8 +1928,8 @@ impl UnLinkedApp {
                     if m3_tonal_pill_btn(
                         ui,
                         asw_lbl,
-                        if self.asw_enabled { MD_WARN_CTR } else { MD_TERT_CTR },
-                        if self.asw_enabled { MD_ON_WCTR } else { MD_ON_TCTR },
+                        if self.asw_enabled { pal().warn_ctr } else { pal().tert_ctr },
+                        if self.asw_enabled { pal().on_wctr } else { pal().on_tctr },
                         !self.is_busy(),
                     )
                     .clicked()
@@ -1757,13 +1942,13 @@ impl UnLinkedApp {
                     }
                 });
                 let h = quest3_render_height_for_width(self.app_width);
-                ui.label(RichText::new(format!("Active width preview: {}×{h}", self.app_width)).size(11.0).color(MD_TEXT_VAR));
+                ui.label(RichText::new(format!("Active width preview: {}×{h}", self.app_width)).size(11.0).color(pal().text_var));
             });
             ui.add_space(10.0);
 
             // Controller Prediction
-            m3_tonal_card(MD_SURF).show(ui, |ui| {
-                ui.label(RichText::new("Controller Prediction").size(15.0).strong().color(MD_TEXT));
+            m3_tonal_card(pal().surf).show(ui, |ui| {
+                ui.label(RichText::new("Controller Prediction").size(15.0).strong().color(pal().text));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     for (preset, lbl) in [
@@ -1777,8 +1962,8 @@ impl UnLinkedApp {
                         if m3_tonal_pill_btn(
                             ui,
                             lbl,
-                            if sel { MD_PRIMARY } else { MD_SURF_MAX },
-                            if sel { MD_ON_PRIM } else { MD_TEXT },
+                            if sel { pal().primary } else { pal().surf_max },
+                            if sel { pal().on_prim } else { pal().text },
                             true,
                         )
                         .clicked()
@@ -1787,7 +1972,7 @@ impl UnLinkedApp {
                             let _ = pred::save_and_sync_pred_config(&self.pred_cfg, Some(self.pred_active_hz));
                         }
                     }
-                    if m3_tonal_pill_btn(ui, "Calibrate", MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
+                    if m3_tonal_pill_btn(ui, "Calibrate", pal().sec_ctr, pal().on_sctr, true).clicked() {
                         match pred::calibrate_current_hz_from_telemetry() {
                             Ok((hz, lead_ms, _)) => {
                                 self.pred_cfg = pred::load_pred_config();
@@ -1800,7 +1985,7 @@ impl UnLinkedApp {
                 let eff = pred::compute_effective_pred(&self.pred_cfg, self.pred_active_hz);
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Offset: {:+.2} ms", eff.offset_ms)).size(11.5).color(MD_TEXT_VAR));
+                    ui.label(RichText::new(format!("Offset: {:+.2} ms", eff.offset_ms)).size(11.5).color(pal().text_var));
                     let mut ov = self.pred_cfg.custom_offset_ms;
                     if ui.add(egui::Slider::new(&mut ov, MIN_OFFSET_MS..=MAX_OFFSET_MS).suffix(" ms")).changed() {
                         self.pred_cfg.preset = PredPreset::Custom;
@@ -1815,21 +2000,31 @@ impl UnLinkedApp {
     // --- Screen 3: Quest 1 Strict Boot-Image Guard + Quest Pro Setup ---
     fn render_legacy_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, mode: TargetMode) {
         ui.horizontal(|ui| {
-            if m3_text_btn(ui, "<  Devices", MD_TEXT_VAR).clicked() {
+            if m3_text_btn(ui, "<  Devices", pal().text_var).clicked() {
                 self.selected_mode = None;
                 self.tab_switch_at = Instant::now();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if mode == TargetMode::Quest1 {
                     let (bg, fg, txt) = match self.status.as_ref().map(|s| &s.adb) {
-                        None => (MD_SURF_HI, MD_TEXT_VAR, "Checking...".to_string()),
-                        Some(a) if !a.connected => (MD_SURF_HI, MD_TEXT_VAR, "No USB".to_string()),
-                        Some(a) if a.q1_boot_kind == Quest1BootKind::Hz104 => (MD_TERT_CTR, MD_ON_TCTR, "104 Hz boot.img".to_string()),
-                        Some(a) if a.q1_boot_kind == Quest1BootKind::Hz90 => (MD_WARN_CTR, MD_ON_WCTR, "90 Hz boot.img".to_string()),
-                        Some(a) if a.q1_boot_kind == Quest1BootKind::Stock || a.retimed_boot_detected == Some(false) => {
-                            (MD_ERR_CTR, MD_ON_ECTR, "Stock 72 Hz boot".to_string())
+                        None => (pal().surf_hi, pal().text_var, "Checking...".to_string()),
+                        Some(a) if !a.connected || a.device_code.as_deref() != Some("monterey") => {
+                            (pal().surf_hi, pal().text_var, "No Quest 1 USB".to_string())
                         }
-                        Some(_) => (MD_SURF_HI, MD_TEXT_VAR, "Unknown boot".to_string()),
+                        Some(a) if is_q1_root_missing(a) => (pal().err_ctr, pal().on_ectr, "Not rooted".to_string()),
+                        Some(a) if a.q1_boot_kind == Quest1BootKind::Hz104 => {
+                            let lbl = if a.root_available { "Rooted · 104 Hz boot" } else { "104 Hz boot.img" };
+                            (pal().tert_ctr, pal().on_tctr, lbl.to_string())
+                        }
+                        Some(a) if a.q1_boot_kind == Quest1BootKind::Hz90 => {
+                            let lbl = if a.root_available { "Rooted · 90 Hz boot" } else { "90 Hz boot.img" };
+                            (pal().warn_ctr, pal().on_wctr, lbl.to_string())
+                        }
+                        Some(a) if a.q1_boot_kind == Quest1BootKind::Stock || a.retimed_boot_detected == Some(false) => {
+                            let lbl = if a.root_available { "Rooted · Stock 72 Hz" } else { "Stock 72 Hz boot" };
+                            (pal().err_ctr, pal().on_ectr, lbl.to_string())
+                        }
+                        Some(_) => (pal().surf_hi, pal().text_var, "Unknown boot".to_string()),
                     };
                     m3_status_chip(ui, &txt, bg, fg);
                 }
@@ -1845,13 +2040,13 @@ impl UnLinkedApp {
                 ui.add_space(14.0);
             }
             ui.vertical(|ui| {
-                ui.label(RichText::new(mode.display_name()).size(26.0).strong().color(MD_TEXT));
+                ui.label(RichText::new(mode.display_name()).size(26.0).strong().color(pal().text));
                 let sub = if mode == TargetMode::Quest1 {
                     "Pick target refresh rate"
                 } else {
                     "72 – 180 Hz · Requires CreoleVR OC"
                 };
-                ui.label(RichText::new(sub).size(12.5).color(MD_TEXT_VAR));
+                ui.label(RichText::new(sub).size(12.5).color(pal().text_var));
             });
         });
 
@@ -1859,13 +2054,13 @@ impl UnLinkedApp {
 
         let installed = self.status.as_ref().is_some_and(|s| s.is_mode_installed(mode));
         if installed {
-            m3_tonal_card(MD_TERT_CTR).show(ui, |ui| {
+            m3_tonal_card(pal().tert_ctr).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(format!("{} patch is active", mode.display_name())).size(17.0).strong().color(MD_ON_TCTR));
+                ui.label(RichText::new(format!("{} patch is active", mode.display_name())).size(17.0).strong().color(pal().on_tctr));
                 ui.add_space(4.0);
-                ui.label(RichText::new("Manage your refresh rate inside Meta Horizon Link.").size(12.5).color(MD_ON_TCTR));
+                ui.label(RichText::new("Manage your refresh rate inside Meta Horizon Link.").size(12.5).color(pal().on_tctr));
                 ui.add_space(14.0);
-                if m3_tonal_pill_btn(ui, "Remove Patch", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                if m3_tonal_pill_btn(ui, "Remove Patch", pal().sec_ctr, pal().on_sctr, !self.is_busy()).clicked() {
                     self.spawn_action(ctx, "Uninstall Patch", "Removing...", move |asar, adb| {
                         remove_patch_for_target(asar, adb, Some(mode), true)
                     });
@@ -1875,40 +2070,86 @@ impl UnLinkedApp {
         }
 
         if mode == TargetMode::Quest1 {
-            // Sliding M3 Segmented Button: 90 Hz | 104 Hz
+            // Sliding M3 Segmented Button: 90 Hz | 104 Hz (pure time-based ease-out, zero overshoot/clipping!)
             let seg_w = ui.available_width();
             let (seg_rect, seg_resp) =
                 ui.allocate_exact_size(Vec2::new(seg_w, 54.0), Sense::click());
             let seg_hov_t = ui.ctx().animate_bool_with_time(seg_resp.id, seg_resp.hovered(), 0.18);
+            let seg_progress = clamp01(self.q1_seg_at.elapsed().as_secs_f32() / 0.26);
+            let seg_u = lerp(self.q1_seg_from, self.q1_seg_to, m3_decel(seg_progress)).clamp(0.0, 1.0);
+
             let sp = ui.painter();
-            sp.rect_filled(seg_rect, CornerRadius::same(27), lerp_color(MD_SURF, MD_SURF_HI, seg_hov_t * 0.6));
+            sp.rect_filled(seg_rect, CornerRadius::same(27), lerp_color(pal().surf, pal().surf_hi, seg_hov_t * 0.55));
+            let inner_pad = 3.0_f32;
+            let track_w = (seg_w - inner_pad * 2.0).max(0.0);
+            let half = track_w * 0.5;
+            let pill_x = seg_rect.left() + inner_pad + half * seg_u;
+            let active_pill = Rect::from_min_size(
+                Pos2::new(pill_x, seg_rect.top() + inner_pad),
+                Vec2::new(half, 54.0 - inner_pad * 2.0),
+            );
+            sp.rect_filled(active_pill, CornerRadius::same(24), pal().sec_ctr);
+            // Subtle crisp divider stroke on top of outer edge so pill never overlaps border
             sp.rect_stroke(
                 seg_rect,
                 CornerRadius::same(27),
-                Stroke::new(1.5_f32, lerp_color(MD_OUTLINE, MD_PRIMARY, seg_hov_t * 0.35)),
+                Stroke::new(1.5_f32, lerp_color(pal().outline, pal().primary, seg_hov_t * 0.35)),
                 egui::StrokeKind::Inside,
             );
-            let half = (seg_w - 6.0) * 0.5;
-            let pill_x = lerp(seg_rect.left() + 3.0, seg_rect.left() + 3.0 + half, m3_spring(self.q1_seg_anim));
-            let active_pill = Rect::from_min_size(Pos2::new(pill_x, seg_rect.top() + 3.0), Vec2::new(half, 48.0));
-            sp.rect_filled(active_pill, CornerRadius::same(24), MD_SEC_CTR);
 
-            let c90 = Pos2::new(seg_rect.left() + seg_w * 0.25, seg_rect.center().y);
-            let c104 = Pos2::new(seg_rect.left() + seg_w * 0.75, seg_rect.center().y);
-            let is_104 = self.q1_selected_hz == 104;
-            if !is_104 {
-                paint_check(sp, Pos2::new(c90.x - 36.0, c90.y), 5.5, MD_ON_SCTR, 2.2);
-            } else {
-                paint_check(sp, Pos2::new(c104.x - 40.0, c104.y), 5.5, MD_ON_SCTR, 2.2);
+            let c90 = Pos2::new(seg_rect.left() + inner_pad + half * 0.5, seg_rect.center().y);
+            let c104 = Pos2::new(seg_rect.left() + inner_pad + half * 1.5, seg_rect.center().y);
+            let w90 = 1.0 - seg_u;
+            let w104 = seg_u;
+
+            let col90 = lerp_color(pal().text_var, pal().on_sctr, w90);
+            let col104 = lerp_color(pal().text_var, pal().on_sctr, w104);
+            let g90 = sp.layout_no_wrap("90 Hz".to_string(), FontId::proportional(15.5), col90);
+            let g104 = sp.layout_no_wrap("104 Hz".to_string(), FontId::proportional(15.5), col104);
+            let shift90 = 9.0 * w90;
+            let shift104 = 9.0 * w104;
+            if w90 > 0.05 {
+                paint_check(
+                    sp,
+                    Pos2::new(c90.x - g90.size().x * 0.5 - 3.0, c90.y),
+                    5.5 * (0.65 + 0.35 * w90),
+                    with_alpha(pal().on_sctr, w90),
+                    2.2,
+                );
             }
-            sp.text(c90, egui::Align2::CENTER_CENTER, "90 Hz", FontId::proportional(15.5), if !is_104 { MD_ON_SCTR } else { MD_TEXT_VAR });
-            sp.text(c104, egui::Align2::CENTER_CENTER, "104 Hz", FontId::proportional(15.5), if is_104 { MD_ON_SCTR } else { MD_TEXT_VAR });
+            if w104 > 0.05 {
+                paint_check(
+                    sp,
+                    Pos2::new(c104.x - g104.size().x * 0.5 - 3.0, c104.y),
+                    5.5 * (0.65 + 0.35 * w104),
+                    with_alpha(pal().on_sctr, w104),
+                    2.2,
+                );
+            }
+            sp.galley(
+                Pos2::new(c90.x - g90.size().x * 0.5 + shift90, c90.y - g90.size().y * 0.5),
+                g90,
+                col90,
+            );
+            sp.galley(
+                Pos2::new(c104.x - g104.size().x * 0.5 + shift104, c104.y - g104.size().y * 0.5),
+                g104,
+                col104,
+            );
+
             if seg_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             if seg_resp.clicked() {
                 if let Some(p) = seg_resp.interact_pointer_pos() {
-                    self.q1_selected_hz = if p.x >= seg_rect.center().x { 104 } else { 90 };
+                    let next_hz = if p.x >= seg_rect.center().x { 104 } else { 90 };
+                    if next_hz != self.q1_selected_hz {
+                        self.q1_selected_hz = next_hz;
+                        self.q1_seg_from = seg_u;
+                        self.q1_seg_to = if next_hz == 104 { 1.0 } else { 0.0 };
+                        self.q1_seg_at = Instant::now();
+                        ui.ctx().request_repaint();
+                    }
                 }
             }
 
@@ -1918,14 +2159,14 @@ impl UnLinkedApp {
             let desired = self.q1_selected_hz;
             match adb_opt {
                 None => {
-                    m3_tonal_card(MD_SURF).show(ui, |ui| {
-                        ui.label(RichText::new("Checking USB connection...").size(14.0).color(MD_TEXT_VAR));
+                    m3_tonal_card(pal().surf).show(ui, |ui| {
+                        ui.label(RichText::new("Checking USB connection...").size(14.0).color(pal().text_var));
                     });
                 }
                 Some(a) if !a.adb_found => {
-                    m3_tonal_card(MD_WARN_CTR).show(ui, |ui| {
-                        ui.label(RichText::new("ADB missing").size(15.0).strong().color(MD_ON_WCTR));
-                        ui.label(RichText::new("Download official Android platform-tools to check your Quest 1 boot.img.").size(12.0).color(MD_ON_WCTR));
+                    m3_tonal_card(pal().warn_ctr).show(ui, |ui| {
+                        ui.label(RichText::new("ADB missing").size(15.0).strong().color(pal().on_wctr));
+                        ui.label(RichText::new("Download official Android platform-tools to check your Quest 1 boot.img.").size(12.0).color(pal().on_wctr));
                         ui.add_space(10.0);
                         if m3_filled_pill_btn(ui, "Download ADB", 160.0, !self.is_busy()).clicked() {
                             self.spawn_action(ctx, "Download ADB", "Downloading...", |_, _| {
@@ -1935,21 +2176,78 @@ impl UnLinkedApp {
                     });
                 }
                 Some(a) if !a.connected => {
-                    m3_tonal_card(MD_WARN_CTR).show(ui, |ui| {
-                        ui.label(RichText::new("Connect Quest 1 via USB").size(15.0).strong().color(MD_ON_WCTR));
-                        ui.label(RichText::new("USB Debugging must be on so UnLinked can verify your boot.img before touching Magisk.").size(12.0).color(MD_ON_WCTR));
+                    m3_tonal_card(pal().warn_ctr).show(ui, |ui| {
+                        ui.label(RichText::new("Connect Quest 1 via USB").size(15.0).strong().color(pal().on_wctr));
+                        ui.label(RichText::new("USB Debugging must be on so UnLinked can verify root and your boot.img before touching Magisk.").size(12.0).color(pal().on_wctr));
                         ui.add_space(10.0);
-                        if m3_tonal_pill_btn(ui, "Re-check USB", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                        if m3_tonal_pill_btn(ui, "Re-check USB", pal().sec_ctr, pal().on_sctr, !self.is_busy()).clicked() {
+                            self.spawn_refresh_status(ctx);
+                        }
+                    });
+                }
+                Some(a) if a.device_code.as_deref() != Some("monterey") => {
+                    let other_name = a
+                        .device_name
+                        .as_deref()
+                        .unwrap_or("Another headset")
+                        .to_string();
+                    let mut do_refresh = false;
+                    m3_tonal_card(pal().warn_ctr).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new("Connect Quest 1 via USB").size(15.0).strong().color(pal().on_wctr));
+                        ui.label(RichText::new(format!("{other_name} is connected. Plug in your Quest 1 to verify root and boot.img.")).size(12.0).color(pal().on_wctr));
+                        ui.add_space(10.0);
+                        if m3_tonal_pill_btn(ui, "Re-check USB", pal().sec_ctr, pal().on_sctr, !self.is_busy()).clicked() {
+                            do_refresh = true;
+                        }
+                    });
+                    if do_refresh {
+                        self.spawn_refresh_status(ctx);
+                    }
+                }
+                Some(a) if is_q1_root_missing(a) => {
+                    m3_tonal_card(pal().err_ctr).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new("Step 1 of 2 — Quest 1 is not rooted").size(16.0).strong().color(pal().on_ectr));
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Root your Quest 1 first with QuestStack (GPL-3.0). UnLinked can download the official release and open its app for you."
+                            )
+                            .size(12.0)
+                            .color(pal().on_ectr),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Warning: unlocking the bootloader resets headset data. Follow QuestStack's prompts.")
+                                .size(11.5)
+                                .color(with_alpha(pal().on_ectr, 0.85)),
+                        );
+                    });
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        let w = ui.available_width();
+                        if m3_filled_pill_btn(ui, "Install & Open QuestStack", (w - 208.0).max(180.0), !self.is_busy()).clicked() {
+                            self.spawn_action(ctx, "QuestStack", "Downloading QuestStack...", |_, _| {
+                                download_and_launch_queststack_action()
+                            });
+                        }
+                        ui.add_space(8.0);
+                        if m3_tonal_pill_btn(ui, "GitHub", pal().sec_ctr, pal().on_sctr, true).clicked() {
+                            open_url_in_browser(QUESTSTACK_REPO_URL);
+                        }
+                        ui.add_space(8.0);
+                        if m3_tonal_pill_btn(ui, "Re-check", pal().sec_ctr, pal().on_sctr, !self.is_busy()).clicked() {
                             self.spawn_refresh_status(ctx);
                         }
                     });
                 }
                 Some(a) => match validate_q1_boot_for_target_hz(a, Some(desired)) {
                     Ok(()) => {
-                        m3_tonal_card(MD_TERT_CTR).show(ui, |ui| {
+                        m3_tonal_card(pal().tert_ctr).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new(format!("Matches your {desired} Hz boot.img")).size(16.0).strong().color(MD_ON_TCTR));
-                            ui.label(RichText::new("Safe to install the Meta Link patch and timing module.").size(12.0).color(MD_ON_TCTR));
+                            ui.label(RichText::new(format!("Matches your {desired} Hz boot.img")).size(16.0).strong().color(pal().on_tctr));
+                            ui.label(RichText::new("Safe to install the Meta Link patch and timing module.").size(12.0).color(pal().on_tctr));
                         });
                         ui.add_space(18.0);
                         if m3_filled_pill_btn(ui, &format!("Install Quest 1 Patch ({desired} Hz)"), ui.available_width(), !self.is_busy()).clicked() {
@@ -1959,11 +2257,11 @@ impl UnLinkedApp {
                         }
                     }
                     Err(msg) => {
-                        m3_tonal_card(MD_ERR_CTR).show(ui, |ui| {
+                        m3_tonal_card(pal().err_ctr).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new("Blocked — boot.img mismatch").size(16.0).strong().color(MD_ON_ECTR));
+                            ui.label(RichText::new("Step 2 of 2 — boot.img mismatch").size(16.0).strong().color(pal().on_ectr));
                             ui.add_space(4.0);
-                            ui.label(RichText::new(msg).size(12.0).color(MD_ON_ECTR));
+                            ui.label(RichText::new(msg).size(12.0).color(pal().on_ectr));
                         });
                         ui.add_space(16.0);
                         ui.horizontal(|ui| {
@@ -1972,7 +2270,7 @@ impl UnLinkedApp {
                                 open_url_in_browser(Q1_DISCORD_URL);
                             }
                             ui.add_space(8.0);
-                            if m3_tonal_pill_btn(ui, "Re-check", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                            if m3_tonal_pill_btn(ui, "Re-check", pal().sec_ctr, pal().on_sctr, !self.is_busy()).clicked() {
                                 self.spawn_refresh_status(ctx);
                             }
                         });
@@ -1989,10 +2287,10 @@ impl UnLinkedApp {
                     });
                 }
             } else {
-                m3_tonal_card(MD_ERR_CTR).show(ui, |ui| {
-                    ui.label(RichText::new("Stock 90 Hz Quest Pro detected").size(16.0).strong().color(MD_ON_ECTR));
+                m3_tonal_card(pal().err_ctr).show(ui, |ui| {
+                    ui.label(RichText::new("Stock 90 Hz Quest Pro detected").size(16.0).strong().color(pal().on_ectr));
                     ui.add_space(4.0);
-                    ui.label(RichText::new(&gate.reason).size(12.0).color(MD_ON_ECTR));
+                    ui.label(RichText::new(&gate.reason).size(12.0).color(pal().on_ectr));
                 });
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
@@ -2000,14 +2298,14 @@ impl UnLinkedApp {
                         open_url_in_browser(QPRO_OC_URL);
                     }
                     ui.add_space(10.0);
-                    if m3_tonal_pill_btn(ui, "Re-check", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                    if m3_tonal_pill_btn(ui, "Re-check", pal().sec_ctr, pal().on_sctr, !self.is_busy()).clicked() {
                         self.spawn_refresh_status(ctx);
                     }
                 });
             }
             if self.status.as_ref().is_some_and(|s| s.adb.timing_module_installed == Some(false) && gate.allowed) {
                 ui.add_space(12.0);
-                if m3_tonal_pill_btn(ui, "Install Timing Module", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                if m3_tonal_pill_btn(ui, "Install Timing Module", pal().sec_ctr, pal().on_sctr, !self.is_busy()).clicked() {
                     self.spawn_action(ctx, "Timing Module", "Installing...", |_, adb| {
                         install_headset_timing_module(adb)
                     });
@@ -2019,14 +2317,14 @@ impl UnLinkedApp {
     // --- Screen 4: OTA Updates (M3 Expressive Wavy Progress!) ---
     fn render_updates_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Updates").size(28.0).strong().color(MD_TEXT));
+            ui.label(RichText::new("Updates").size(28.0).strong().color(pal().text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let lbl = if matches!(self.busy, BusyKind::CheckingUpdate) {
                     "Checking..."
                 } else {
                     "Check again"
                 };
-                if m3_tonal_pill_btn(ui, lbl, MD_SEC_CTR, MD_ON_SCTR, !matches!(self.busy, BusyKind::CheckingUpdate | BusyKind::DownloadingUpdate)).clicked() {
+                if m3_tonal_pill_btn(ui, lbl, pal().sec_ctr, pal().on_sctr, !matches!(self.busy, BusyKind::CheckingUpdate | BusyKind::DownloadingUpdate)).clicked() {
                     self.spawn_check_update(ctx, false);
                 }
             });
@@ -2039,16 +2337,16 @@ impl UnLinkedApp {
 
         if let Some(ref info) = self.update_info.clone() {
             let bg = if ready || !info.update_available {
-                MD_TERT_CTR
+                pal().tert_ctr
             } else {
-                MD_SURF_HI
+                pal().surf_hi
             };
             m3_tonal_card(bg).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if ready {
-                    ui.label(RichText::new(format!("{} ready to install", info.remote_name)).size(20.0).strong().color(MD_ON_TCTR));
+                    ui.label(RichText::new(format!("{} ready to install", info.remote_name)).size(20.0).strong().color(pal().on_tctr));
                     ui.add_space(4.0);
-                    ui.label(RichText::new("SHA-256 verified · swaps UnLinked.exe and relaunches").size(12.5).color(MD_ON_TCTR));
+                    ui.label(RichText::new("SHA-256 verified · swaps UnLinked.exe and relaunches").size(12.5).color(pal().on_tctr));
                     ui.add_space(16.0);
                     self.paint_wavy_progress(ui, ui.available_width(), 1.0, true, 0.0);
                     ui.add_space(18.0);
@@ -2067,18 +2365,18 @@ impl UnLinkedApp {
                         .map(|p| p.fraction())
                         .unwrap_or(0.05);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("Downloading {}...", info.remote_name)).size(20.0).strong().color(MD_TEXT));
+                        ui.label(RichText::new(format!("Downloading {}...", info.remote_name)).size(20.0).strong().color(pal().text));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(format!("{}%", (frac * 100.0).round() as u32)).size(14.0).strong().color(MD_PRIMARY));
+                            ui.label(RichText::new(format!("{}%", (frac * 100.0).round() as u32)).size(14.0).strong().color(pal().primary));
                         });
                     });
                     ui.add_space(6.0);
-                    ui.label(RichText::new("GitHub Releases · SHA-256 check runs automatically").size(12.0).color(MD_TEXT_VAR));
+                    ui.label(RichText::new("GitHub Releases · SHA-256 check runs automatically").size(12.0).color(pal().text_var));
                     ui.add_space(16.0);
                     let phase = self.app_start_at.elapsed().as_secs_f32() * 7.5;
                     self.paint_wavy_progress(ui, ui.available_width(), frac, false, phase);
                 } else if info.update_available {
-                    ui.label(RichText::new(format!("{} available", info.remote_name)).size(20.0).strong().color(MD_TEXT));
+                    ui.label(RichText::new(format!("{} available", info.remote_name)).size(20.0).strong().color(pal().text));
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(format!(
@@ -2088,12 +2386,12 @@ impl UnLinkedApp {
                             info.asset_size as f64 / (1024.0 * 1024.0)
                         ))
                         .size(12.5)
-                        .color(MD_TEXT_VAR),
+                        .color(pal().text_var),
                     );
                     if !info.changelog.is_empty() {
                         ui.add_space(12.0);
                         egui::Frame::new()
-                            .fill(MD_SURF)
+                            .fill(pal().surf)
                             .corner_radius(CornerRadius::same(14))
                             .inner_margin(egui::Margin::symmetric(14, 10))
                             .show(ui, |ui| {
@@ -2104,7 +2402,7 @@ impl UnLinkedApp {
                                         ui.label(
                                             RichText::new(&info.changelog)
                                                 .size(12.0)
-                                                .color(MD_TEXT),
+                                                .color(pal().text),
                                         );
                                     });
                             });
@@ -2114,7 +2412,7 @@ impl UnLinkedApp {
                     ui.label(
                         RichText::new(format!("sha256: {}...{}", &sha[..10], &sha[sha.len() - 8..]))
                             .font(FontId::monospace(10.5))
-                            .color(MD_TEXT_VAR),
+                            .color(pal().text_var),
                     );
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
@@ -2122,12 +2420,12 @@ impl UnLinkedApp {
                             self.spawn_download_update(ctx);
                         }
                         ui.add_space(8.0);
-                        if m3_tonal_pill_btn(ui, "Release Page", MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
+                        if m3_tonal_pill_btn(ui, "Release Page", pal().sec_ctr, pal().on_sctr, true).clicked() {
                             open_url_in_browser(&info.release_url);
                         }
                     });
                 } else {
-                    ui.label(RichText::new("You're up to date").size(20.0).strong().color(MD_ON_TCTR));
+                    ui.label(RichText::new("You're up to date").size(20.0).strong().color(pal().on_tctr));
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(format!(
@@ -2137,22 +2435,22 @@ impl UnLinkedApp {
                             info.checked_at
                         ))
                         .size(12.5)
-                        .color(MD_ON_TCTR),
+                        .color(pal().on_tctr),
                     );
                 }
             });
         } else {
-            m3_tonal_card(MD_SURF).show(ui, |ui| {
+            m3_tonal_card(pal().surf).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("Checking GitHub Releases...").size(16.0).color(MD_TEXT_VAR));
+                ui.label(RichText::new("Checking GitHub Releases...").size(16.0).color(pal().text_var));
             });
         }
 
         if let Some(ref err) = self.update_error {
             ui.add_space(12.0);
-            m3_tonal_card(MD_ERR_CTR).show(ui, |ui| {
+            m3_tonal_card(pal().err_ctr).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(err).size(12.0).color(MD_ON_ECTR));
+                ui.label(RichText::new(err).size(12.0).color(pal().on_ectr));
             });
         }
     }
@@ -2166,8 +2464,8 @@ impl UnLinkedApp {
         let p = ui.painter();
 
         if x_end + 8.0 < x1 {
-            p.line_segment([Pos2::new(x_end + 8.0, cy), Pos2::new(x1, cy)], Stroke::new(5.0_f32, MD_SURF_MAX));
-            p.circle_filled(Pos2::new(x1 - 2.0, cy), 3.0, MD_PRIMARY);
+            p.line_segment([Pos2::new(x_end + 8.0, cy), Pos2::new(x1, cy)], Stroke::new(5.0_f32, pal().surf_max));
+            p.circle_filled(Pos2::new(x1 - 2.0, cy), 3.0, pal().primary);
         }
         let amp = if done { 0.0 } else { 4.0 * (1.0 - ((frac - 0.92) / 0.08).clamp(0.0, 1.0)) };
         let steps = 64usize;
@@ -2180,26 +2478,27 @@ impl UnLinkedApp {
             })
             .collect();
         if pts.len() >= 2 {
-            p.add(Shape::line(pts, Stroke::new(5.0_f32, if done { MD_ON_TCTR } else { MD_PRIMARY })));
+            p.add(Shape::line(pts, Stroke::new(5.0_f32, if done { pal().on_tctr } else { pal().primary })));
         }
     }
 
     // --- Screen 5: Credits (ordered by importance + Monterey Club + big Gemini Helium disclaimer!) ---
     fn render_credits_tab(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Credits").size(28.0).strong().color(MD_TEXT));
+            ui.label(RichText::new("Credits").size(28.0).strong().color(pal().text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if m3_tonal_pill_btn(ui, "GitHub Repo", MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
+                if m3_tonal_pill_btn(ui, "GitHub Repo", pal().sec_ctr, pal().on_sctr, true).clicked() {
                     open_url_in_browser(REPO_URL);
                 }
             });
         });
 
         ui.add_space(18.0);
-        let entries: [(&str, &str, Option<&str>); 7] = [
+        let entries: [(&str, &str, Option<&str>); 8] = [
             ("Michy234", "Creator & maintainer", Some(REPO_URL)),
             (MONTEREY_CLUB_NAME, "#community-methods · Quest 1 boot images", Some(Q1_DISCORD_URL)),
             ("CreoleVR", "Quest Pro 100–180 Hz display overclock", Some(QPRO_OC_URL)),
+            ("QuestStack", "starseed12345 · Quest 1 root (GPL-3.0)", Some(QUESTSTACK_REPO_URL)),
             ("mrrrrrrrrp", "PR #2 · LinkPred, in-Link UI & V2 USB fixes", Some("https://github.com/mrrrrrrrrp")),
             ("bobbyjhonnu-afk", "PR #1 · bug fixes", None),
             ("TsudaKageyu", "MinHook v1.3.4 runtime hooking", None),
@@ -2229,21 +2528,21 @@ impl UnLinkedApp {
                     ui.painter().rect_filled(
                         rect,
                         CornerRadius::same(18),
-                        lerp_color(MD_SURF, MD_SURF_HI, hov_t),
+                        lerp_color(pal().surf, pal().surf_hi, hov_t),
                     );
                     ui.painter().text(
                         Pos2::new(rect.left() + 18.0, rect.top() + 23.0),
                         egui::Align2::LEFT_CENTER,
                         title,
                         FontId::proportional(14.5),
-                        MD_PRIMARY,
+                        pal().primary,
                     );
                     ui.painter().text(
                         Pos2::new(rect.left() + 18.0, rect.top() + 43.0),
                         egui::Align2::LEFT_CENTER,
                         sub,
                         FontId::proportional(11.5),
-                        MD_TEXT_VAR,
+                        pal().text_var,
                     );
                     if let Some(u) = url {
                         if resp.clicked() {
@@ -2257,7 +2556,7 @@ impl UnLinkedApp {
 
         ui.add_space(16.0);
         // Prominent bottom disclaimer
-        m3_tonal_card(MD_WARN_CTR).show(ui, |ui| {
+        m3_tonal_card(pal().warn_ctr).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
                 ui.add_space(6.0);
@@ -2265,13 +2564,13 @@ impl UnLinkedApp {
                     RichText::new("Vibe-coded with Gemini Helium")
                         .size(20.0)
                         .strong()
-                        .color(MD_ON_WCTR),
+                        .color(pal().on_wctr),
                 );
                 ui.add_space(3.0);
                 ui.label(
                     RichText::new("Directed, tested, and maintained by Michy234")
                         .size(12.0)
-                        .color(MD_ON_WCTR),
+                        .color(pal().on_wctr),
                 );
                 ui.add_space(6.0);
             });
@@ -2285,16 +2584,16 @@ impl UnLinkedApp {
             return;
         }
 
-        ui.label(RichText::new("Options").size(28.0).strong().color(MD_TEXT));
+        ui.label(RichText::new("Options").size(28.0).strong().color(pal().text));
         ui.add_space(20.0);
 
         // In-App Control UI switch
-        m3_tonal_card(MD_SURF_HI).show(ui, |ui| {
+        m3_tonal_card(pal().surf_hi).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("In-App Control UI").size(16.0).strong().color(MD_TEXT));
-                    ui.label(RichText::new("Change Quest 3 Hz & stream settings inside UnLinked").size(12.0).color(MD_TEXT_VAR));
+                    ui.label(RichText::new("In-App Control UI").size(16.0).strong().color(pal().text));
+                    ui.label(RichText::new("Change Quest 3 Hz & stream settings inside UnLinked").size(12.0).color(pal().text_var));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if m3_switch(ui, self.in_app_switch_anim).clicked() {
@@ -2319,15 +2618,15 @@ impl UnLinkedApp {
         });
 
         ui.add_space(14.0);
-        m3_tonal_card(MD_SURF).show(ui, |ui| {
+        m3_tonal_card(pal().surf).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Diagnostics & Export Log").size(16.0).strong().color(MD_TEXT));
-                    ui.label(RichText::new("Check OVRService bottlenecks or save a support log").size(12.0).color(MD_TEXT_VAR));
+                    ui.label(RichText::new("Diagnostics & Export Log").size(16.0).strong().color(pal().text));
+                    ui.label(RichText::new("Check OVRService bottlenecks or save a support log").size(12.0).color(pal().text_var));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if m3_tonal_pill_btn(ui, "Open", MD_SEC_CTR, MD_ON_SCTR, true).clicked() {
+                    if m3_tonal_pill_btn(ui, "Open", pal().sec_ctr, pal().on_sctr, true).clicked() {
                         self.show_diagnostics_view = true;
                     }
                 });
@@ -2335,15 +2634,15 @@ impl UnLinkedApp {
         });
 
         ui.add_space(14.0);
-        m3_tonal_card(MD_SURF).show(ui, |ui| {
+        m3_tonal_card(pal().surf).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Repair Link").size(16.0).strong().color(MD_TEXT));
-                    ui.label(RichText::new("Reset RefreshRate override & restart OVRService").size(12.0).color(MD_TEXT_VAR));
+                    ui.label(RichText::new("Repair Link").size(16.0).strong().color(pal().text));
+                    ui.label(RichText::new("Reset RefreshRate override & restart OVRService").size(12.0).color(pal().text_var));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if m3_tonal_pill_btn(ui, "Repair", MD_WARN_CTR, MD_ON_WCTR, !self.is_busy()).clicked() {
+                    if m3_tonal_pill_btn(ui, "Repair", pal().warn_ctr, pal().on_wctr, !self.is_busy()).clicked() {
                         self.spawn_action(ctx, "Repair Link", "Repairing...", |_, _| {
                             fix_link_wont_launch(true)
                         });
@@ -2354,19 +2653,19 @@ impl UnLinkedApp {
 
         ui.add_space(14.0);
         let watcher_on = self.status.as_ref().is_some_and(|s| s.hook.watcher_running);
-        m3_tonal_card(MD_SURF).show(ui, |ui| {
+        m3_tonal_card(pal().surf).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Auto-Enable Watcher").size(16.0).strong().color(MD_TEXT));
-                    ui.label(RichText::new("Keeps Quest 3 timing hook active when Link restarts").size(12.0).color(MD_TEXT_VAR));
+                    ui.label(RichText::new("Auto-Enable Watcher").size(16.0).strong().color(pal().text));
+                    ui.label(RichText::new("Keeps Quest 3 timing hook active when Link restarts").size(12.0).color(pal().text_var));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if watcher_on {
-                        if m3_tonal_pill_btn(ui, "Stop", MD_ERR_CTR, MD_ON_ECTR, !self.is_busy()).clicked() {
+                        if m3_tonal_pill_btn(ui, "Stop", pal().err_ctr, pal().on_ectr, !self.is_busy()).clicked() {
                             self.spawn_action(ctx, "Auto-Enable", "Stopping...", |_, _| stop_watcher_action());
                         }
-                    } else if m3_tonal_pill_btn(ui, "Start", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                    } else if m3_tonal_pill_btn(ui, "Start", pal().sec_ctr, pal().on_sctr, !self.is_busy()).clicked() {
                         self.spawn_action(ctx, "Auto-Enable", "Starting...", |_, _| start_watcher_action());
                     }
                 });
@@ -2376,34 +2675,34 @@ impl UnLinkedApp {
 
     fn render_diagnostics_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if m3_text_btn(ui, "<  Options", MD_TEXT_VAR).clicked() {
+            if m3_text_btn(ui, "<  Options", pal().text_var).clicked() {
                 self.show_diagnostics_view = false;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if m3_tonal_pill_btn(ui, "Save Log", MD_PRIMARY, MD_ON_PRIM, !self.is_busy()).clicked() {
+                if m3_tonal_pill_btn(ui, "Save Log", pal().primary, pal().on_prim, !self.is_busy()).clicked() {
                     self.spawn_export_log(ctx);
                 }
                 ui.add_space(8.0);
-                if m3_tonal_pill_btn(ui, "Analyze OVRService", MD_SEC_CTR, MD_ON_SCTR, !self.is_busy()).clicked() {
+                if m3_tonal_pill_btn(ui, "Analyze OVRService", pal().sec_ctr, pal().on_sctr, !self.is_busy()).clicked() {
                     self.spawn_diagnose(ctx);
                 }
             });
         });
         ui.add_space(12.0);
         if let Some(ref d) = self.diag {
-            m3_tonal_card(MD_SURF_HI).show(ui, |ui| {
+            m3_tonal_card(pal().surf_hi).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let txt = if d.found {
                     d.findings.join(" ")
                 } else {
                     d.error.clone().unwrap_or_else(|| "No log found.".to_string())
                 };
-                ui.label(RichText::new(txt).size(12.0).color(MD_TEXT));
+                ui.label(RichText::new(txt).size(12.0).color(pal().text));
             });
             ui.add_space(10.0);
         }
         egui::Frame::new()
-            .fill(MD_SURF_LOW)
+            .fill(pal().surf_low)
             .corner_radius(CornerRadius::same(18))
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
@@ -2413,7 +2712,7 @@ impl UnLinkedApp {
                         ui.add(
                             egui::TextEdit::multiline(&mut self.tech_log)
                                 .font(FontId::monospace(11.0))
-                                .text_color(MD_TEXT_VAR)
+                                .text_color(pal().text_var)
                                 .desired_width(f32::INFINITY)
                                 .frame(false)
                                 .interactive(false),
@@ -2425,6 +2724,20 @@ impl UnLinkedApp {
 
 impl eframe::App for UnLinkedApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.last_theme_poll.elapsed() >= Duration::from_secs(2) {
+            self.last_theme_poll = Instant::now();
+            let now_light = is_windows_light_theme();
+            if now_light != self.is_light {
+                self.is_light = now_light;
+                set_palette_light(now_light);
+                apply_material_you_style(ctx, now_light);
+                if let Ok((rgba, width, height)) = decode_png_rgba(icon_bytes_for_theme(now_light)) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(
+                        egui::IconData { rgba, width, height },
+                    ))));
+                }
+            }
+        }
         self.poll_events(ctx);
         self.update_animations(ctx);
 
@@ -2432,7 +2745,7 @@ impl eframe::App for UnLinkedApp {
             .exact_width(RAIL_W)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(MD_SURF_LOW))
+            .frame(egui::Frame::new().fill(pal().surf_low))
             .show(ctx, |ui| {
                 self.render_rail(ui);
             });
@@ -2440,7 +2753,7 @@ impl eframe::App for UnLinkedApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(MD_BG)
+                    .fill(pal().bg)
                     .inner_margin(egui::Margin::symmetric(28, 22)),
             )
             .show(ctx, |ui| {
@@ -2464,8 +2777,8 @@ impl eframe::App for UnLinkedApp {
                 .order(egui::Order::Foreground)
                 .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(RAIL_W * 0.5, -20.0 + (1.0 - a) * 18.0))
                 .show(ctx, |ui| {
-                    let bg = if toast.ok { MD_TERT_CTR } else { MD_ERR_CTR };
-                    let fg = if toast.ok { MD_ON_TCTR } else { MD_ON_ECTR };
+                    let bg = if toast.ok { pal().tert_ctr } else { pal().err_ctr };
+                    let fg = if toast.ok { pal().on_tctr } else { pal().on_ectr };
                     egui::Frame::new()
                         .fill(with_alpha(bg, a))
                         .corner_radius(CornerRadius::same(20))
@@ -2496,7 +2809,7 @@ fn m3_status_chip(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color32) -> e
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let hov_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.18);
-    let draw_bg = lerp_color(bg, Color32::WHITE, 0.08 * hov_t);
+    let draw_bg = lerp_color(bg, pal().hover_tint, 0.08 * hov_t);
     ui.painter().rect_filled(rect, CornerRadius::same(16), draw_bg);
     ui.painter()
         .circle_filled(Pos2::new(rect.left() + 14.0, rect.center().y), 3.6, fg);
@@ -2525,11 +2838,11 @@ fn m3_filled_pill_btn(ui: &mut egui::Ui, label: &str, width: f32, enabled: bool)
         base_rect.size() * (1.0 - 0.035 * press_t),
     );
     let bg = if !enabled {
-        MD_SURF_MAX
+        pal().surf_max
     } else {
-        lerp_color(MD_PRIMARY, MD_PRIMARY_HI, hov_t)
+        lerp_color(pal().primary, pal().primary_hi, hov_t)
     };
-    let fg = if enabled { MD_ON_PRIM } else { MD_TEXT_VAR };
+    let fg = if enabled { pal().on_prim } else { pal().text_var };
     ui.painter().rect_filled(rect, CornerRadius::same(20), bg);
     ui.painter().text(
         rect.center(),
@@ -2570,7 +2883,7 @@ fn m3_tonal_pill_btn_fixed(
     let draw_bg = if !enabled {
         with_alpha(bg, 0.5)
     } else {
-        lerp_color(bg, Color32::WHITE, 0.11 * hov_t)
+        lerp_color(bg, pal().hover_tint, 0.10 * hov_t)
     };
     ui.painter().rect_filled(rect, CornerRadius::same(18), draw_bg);
     ui.painter().galley(
@@ -2609,7 +2922,7 @@ fn m3_tonal_pill_btn(
     let draw_bg = if !enabled {
         with_alpha(bg, 0.5)
     } else {
-        lerp_color(bg, Color32::WHITE, 0.11 * hov_t)
+        lerp_color(bg, pal().hover_tint, 0.10 * hov_t)
     };
     ui.painter().rect_filled(rect, CornerRadius::same(17), draw_bg);
     ui.painter().galley(
@@ -2633,10 +2946,10 @@ fn m3_text_btn(ui: &mut egui::Ui, label: &str, col: Color32) -> egui::Response {
         ui.painter().rect_filled(
             rect,
             CornerRadius::same(12),
-            with_alpha(MD_TEXT, 0.08 * hov_t),
+            with_alpha(pal().text, 0.08 * hov_t),
         );
     }
-    let draw_col = lerp_color(col, MD_TEXT, hov_t);
+    let draw_col = lerp_color(col, pal().text, hov_t);
     ui.painter().galley(
         Pos2::new(rect.left() + 7.0, rect.center().y - g.size().y * 0.5),
         g,
@@ -2652,13 +2965,13 @@ fn m3_switch(ui: &mut egui::Ui, t: f32) -> egui::Response {
     }
     let hov_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.18);
     let p = ui.painter();
-    let track = lerp_color(MD_SURF_MAX, MD_PRIMARY, t);
+    let track = lerp_color(pal().surf_max, pal().primary, t);
     p.rect_filled(rect, CornerRadius::same(16), track);
     if t < 0.5 {
         p.rect_stroke(
             rect,
             CornerRadius::same(16),
-            Stroke::new(1.5_f32, MD_OUTLINE),
+            Stroke::new(1.5_f32, pal().outline),
             egui::StrokeKind::Inside,
         );
     }
@@ -2668,13 +2981,13 @@ fn m3_switch(ui: &mut egui::Ui, t: f32) -> egui::Response {
         p.circle_filled(
             kpos,
             20.0 * (0.85 + 0.15 * hov_t),
-            with_alpha(MD_PRIMARY, 0.14 * hov_t),
+            with_alpha(pal().primary, 0.14 * hov_t),
         );
     }
     let kr = lerp(8.5, 11.5, t) + 1.0 * hov_t;
-    p.circle_filled(kpos, kr, lerp_color(MD_TEXT_VAR, MD_ON_PRIM, t));
+    p.circle_filled(kpos, kr, lerp_color(pal().text_var, pal().on_prim, t));
     if t > 0.55 {
-        paint_check(p, kpos, 4.5, MD_PRIMARY, 1.8);
+        paint_check(p, kpos, 4.5, pal().primary, 1.8);
     }
     resp
 }
@@ -2687,21 +3000,26 @@ fn paint_check(painter: &egui::Painter, center: Pos2, r: f32, col: Color32, widt
     painter.line_segment([p1, p2], Stroke::new(width, col));
 }
 
-fn apply_material_you_style(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = MD_BG;
-    v.window_fill = MD_SURF;
-    v.override_text_color = Some(MD_TEXT);
-    v.selection.bg_fill = MD_PRIM_CTR;
-    v.selection.stroke = Stroke::new(1.0_f32, MD_PRIMARY);
-    v.widgets.noninteractive.bg_fill = MD_SURF;
+fn apply_material_you_style(ctx: &egui::Context, light: bool) {
+    let p = if light { M3_LIGHT } else { M3_DARK };
+    let mut v = if light {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
+    v.panel_fill = p.bg;
+    v.window_fill = p.surf;
+    v.override_text_color = Some(p.text);
+    v.selection.bg_fill = p.prim_ctr;
+    v.selection.stroke = Stroke::new(1.0_f32, p.primary);
+    v.widgets.noninteractive.bg_fill = p.surf;
     v.widgets.noninteractive.bg_stroke = Stroke::NONE;
-    v.widgets.inactive.bg_fill = MD_SURF_HI;
+    v.widgets.inactive.bg_fill = p.surf_hi;
     v.widgets.inactive.bg_stroke = Stroke::NONE;
     v.widgets.inactive.corner_radius = CornerRadius::same(14);
-    v.widgets.hovered.bg_fill = MD_SURF_MAX;
+    v.widgets.hovered.bg_fill = p.surf_max;
     v.widgets.hovered.corner_radius = CornerRadius::same(14);
-    v.widgets.active.bg_fill = MD_PRIM_CTR;
+    v.widgets.active.bg_fill = p.prim_ctr;
     v.widgets.active.corner_radius = CornerRadius::same(14);
     v.handle_shape = egui::style::HandleShape::Circle;
     ctx.set_visuals(v);
@@ -2719,7 +3037,8 @@ pub fn launch_native_gui(
         .with_min_inner_size([MIN_W, MIN_H])
         .with_title(APP_TITLE);
 
-    if let Ok((rgba, width, height)) = decode_png_rgba(ICON_PNG) {
+    let start_light = is_windows_light_theme();
+    if let Ok((rgba, width, height)) = decode_png_rgba(icon_bytes_for_theme(start_light)) {
         vp = vp.with_icon(Arc::new(egui::IconData {
             rgba,
             width,
@@ -2854,5 +3173,15 @@ mod tests {
             resolve_initial_ui_mode(Some("app"), None, false),
             Some(UiControlMode::UnLinkedApp)
         );
+    }
+
+    #[test]
+    fn theme_palette_and_split_visor_icons_are_valid() {
+        assert!(!M3_DARK.is_light);
+        assert!(M3_LIGHT.is_light);
+        assert_ne!(M3_DARK.bg, M3_LIGHT.bg);
+        assert_ne!(icon_bytes_for_theme(false), icon_bytes_for_theme(true));
+        assert!(decode_png_rgba(icon_bytes_for_theme(false)).is_ok());
+        assert!(decode_png_rgba(icon_bytes_for_theme(true)).is_ok());
     }
 }

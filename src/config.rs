@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const APP_TITLE: &str = "UnLinked";
-pub const APP_VERSION: &str = "5.0.0";
+pub const APP_VERSION: &str = "5.1.0";
 
 pub const REMOTE_HEADSET_KEY: &str = r"Software\Oculus\RemoteHeadset";
 pub const OCULUS_HKLM_KEY: &str = r"Software\Oculus";
@@ -10,6 +10,9 @@ pub const OCULUS_INSTALL_KEY: &str = r"SOFTWARE\Oculus VR, LLC\Oculus";
 pub const Q1_DISCORD_URL: &str = "https://discord.gg/6JSH88u2Rd";
 pub const Q1_DISCORD_CHANNEL: &str = "#community-methods";
 pub const MONTEREY_CLUB_NAME: &str = "Monterey Club";
+pub const QUESTSTACK_REPO_URL: &str = "https://github.com/starseed12345/QuestStack";
+pub const QUESTSTACK_RELEASES_API: &str =
+    "https://api.github.com/repos/starseed12345/QuestStack/releases/latest";
 pub const QPRO_OC_URL: &str = "https://github.com/CreoleVR/quest-pro-display-overclock";
 pub const REPO_URL: &str = "https://github.com/Michy234/UnLinked";
 pub const REPO_LATEST_RELEASE_API: &str =
@@ -23,7 +26,8 @@ pub const Q3_MAX_HZ: u32 = 240;
 
 pub const HOOK_DLL_NAME: &str = "ovr_timing_hook.dll";
 
-pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+pub const ICON_DARK_PNG: &[u8] = include_bytes!("../assets/icon_dark.png");
+pub const ICON_LIGHT_PNG: &[u8] = include_bytes!("../assets/icon_light.png");
 pub const QUEST1_PNG: &[u8] = include_bytes!("../assets/quest1.png");
 pub const QUESTPRO_PNG: &[u8] = include_bytes!("../assets/questpro.png");
 pub const QUEST3_PNG: &[u8] = include_bytes!("../assets/quest3.png");

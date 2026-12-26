@@ -502,11 +502,17 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
   }
 
   function restartLinkDetached(cfg) {
+    var now = Date.now();
+    if (window.__q3LastRestartAt && now - window.__q3LastRestartAt < 6000) {
+      logHook("restartLinkDetached debounced (" + (now - window.__q3LastRestartAt) + "ms since last)");
+      return false;
+    }
     var exe = resolveUnlinkedExe(cfg);
     if (!exe) {
       logHook("restartLinkDetached skipped: UnLinked.exe path not registered");
       return false;
     }
+    window.__q3LastRestartAt = now;
     try {
       var child = cp.spawn(exe, ["--restart-link-service"], {
         detached: true,
@@ -517,6 +523,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       logHook("spawned detached --restart-link-service via " + exe);
       return true;
     } catch (e) {
+      window.__q3LastRestartAt = 0;
       logHook("restartLinkDetached error: " + (e && e.message ? e.message : e));
       return false;
     }
@@ -665,7 +672,11 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         }
         if (needRestart) {
           window.__q3PendingEncodeRestart = false;
-          restartLinkDetached(cfg);
+          if (!isWatcherAlive()) {
+            restartLinkDetached(cfg);
+          } else {
+            logHook("native save: watcher alive, skipping duplicate restartLinkDetached");
+          }
         }
       } catch (e) {
         logHook("native save hook error: " + (e && e.message ? e.message : e));
