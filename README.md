@@ -20,12 +20,12 @@
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/headset-picker.png" width="380" alt="Headset Picker"><br><sub>Headset Picker</sub></td>
-    <td align="center"><img src="docs/screenshots/quest3-minimal.png" width="240" alt="Quest 3 View"><br><sub>Quest 3 View</sub></td>
+    <td align="center"><img src="docs/screenshots/home.png" width="440" alt="Home"><br><sub>Home</sub></td>
+    <td align="center"><img src="docs/screenshots/quest3-ready.png" width="440" alt="Quest 3 Setup & Watcher"><br><sub>Quest 3 Setup &amp; Watcher</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/meta-link-advanced.png" width="380" alt="Meta Horizon Link Advanced Submenu"><br><sub>Inside Meta Horizon Link</sub></td>
-    <td align="center"><img src="docs/screenshots/quest3-studio.png" width="380" alt="UnLinked App UI"><br><sub>Optional In-App UI</sub></td>
+    <td align="center"><img src="docs/screenshots/meta-link-advanced.png" width="440" alt="Inside Meta Horizon Link"><br><sub>Inside Meta Horizon Link</sub></td>
+    <td align="center"><img src="docs/screenshots/in-app-controls.png" width="440" alt="Optional In-App Controls"><br><sub>Optional In-App Controls</sub></td>
   </tr>
 </table>
 
