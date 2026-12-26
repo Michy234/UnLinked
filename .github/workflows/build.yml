@@ -171,8 +171,7 @@ jobs:
         run: |
           $hash = (Get-Content "dist/UnLinked.exe.sha256" -Raw).Trim()
           if (Test-Path "RELEASE_NOTES.md") {
-            $notes = (Get-Content "RELEASE_NOTES.md" -Raw).Trim()
-            $body = "$notes`n`nSHA-256: ``$hash``"
+            $body = (Get-Content "RELEASE_NOTES.md" -Raw).Trim()
             gh release create "${{ github.ref_name }}" dist/UnLinked.exe dist/UnLinked.exe.sha256 --title "UnLinked ${{ github.ref_name }}" --notes $body --latest
           } else {
             $body = @(

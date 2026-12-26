@@ -1,6 +1,5 @@
-- **Light & dark theme + new Split Visor icon** — UnLinked and its icon now automatically match your Windows light or dark theme
-- **Guided Quest 1 setup** — automatically checks whether your Quest 1 is rooted and has a 90/104 Hz boot image, lets you grab and open QuestStack in one click if you still need root, or points you straight to Monterey Club if you need the boot image
-- **More stable 104 Hz tracking on Quest 1** — fixed mid-session tracking stalls that could make fast swings lose or snap controller tracking
-- **Smoother 90 / 104 Hz switcher** — fixed the broken pill animation when switching refresh rates on the Quest 1 page
-- **Watcher prompt after Quest 3 setup** — you can now turn on the Watcher right from the final setup screen
-- **No more double restarts in Meta Horizon Link** — saving settings now restarts Link cleanly once instead of several times in a row
+- feat: light & dark theme following Windows with matching Split Visor icon
+- feat: guided Quest 1 setup (root check with one-click QuestStack + boot image check)
+- feat: Watcher prompt at the end of Quest 3 setup
+- fix: more stable 104 Hz tracking on Quest 1 during fast swings
+- fix: duplicate Meta Horizon Link restarts when saving settings
