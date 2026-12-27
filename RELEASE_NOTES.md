@@ -1,5 +1,1 @@
-- feat: light & dark theme following Windows with matching Split Visor icon
-- feat: guided Quest 1 setup (root check with one-click QuestStack + boot image check)
-- feat: Watcher prompt at the end of Quest 3 setup
-- fix: more stable 104 Hz tracking on Quest 1 during fast swings
-- fix: duplicate Meta Horizon Link restarts when saving settings
+- fix: switching from Quest 1 back to Quest 3 now restores your saved refresh rate instead of keeping 104 Hz

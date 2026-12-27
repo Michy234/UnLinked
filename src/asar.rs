@@ -319,6 +319,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
               cp.execFileSync(regExe, ["add", regKey, "/v", "RefreshRate", "/t", "REG_DWORD", "/d", String(targetFamHz), "/f"], { windowsHide: true, timeout: 1500 });
               regHz = targetFamHz;
               cfg.activeHz = targetFamHz;
+              cfg.headsetFamily = activeFam;
               writeConfig(cfg);
               logHook("clamped RefreshRate for " + activeFam + " -> " + targetFamHz + "Hz");
             } catch (e) {}
@@ -327,10 +328,27 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
               cp.execFileSync(regExe, ["delete", regKey, "/v", "RefreshRate", "/f"], { windowsHide: true, timeout: 1500 });
               regHz = null;
               cfg.activeHz = null;
+              cfg.headsetFamily = activeFam;
               writeConfig(cfg);
               logHook("cleared out-of-range RefreshRate for " + activeFam);
             } catch (e) {}
           }
+        } else if (
+          targetFamHz &&
+          targetFamHz >= MIN_HZ &&
+          targetFamHz <= maxHzForFamily(activeFam) &&
+          cfg.headsetFamily &&
+          cfg.headsetFamily !== activeFam &&
+          regHz !== targetFamHz
+        ) {
+          try {
+            cp.execFileSync(regExe, ["add", regKey, "/v", "RefreshRate", "/t", "REG_DWORD", "/d", String(targetFamHz), "/f"], { windowsHide: true, timeout: 1500 });
+            regHz = targetFamHz;
+            cfg.activeHz = targetFamHz;
+            cfg.headsetFamily = activeFam;
+            writeConfig(cfg);
+            logHook("restored RefreshRate for " + activeFam + " -> " + targetFamHz + "Hz");
+          } catch (e) {}
         }
       }
 
@@ -552,6 +570,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
           logHook("reg delete RefreshRate err: " + (e && e.message ? e.message : e));
         }
         cfg.activeHz = null;
+        cfg.headsetFamily = fam;
         delete cfg.activeHzMap[fam];
       } else {
         cp.execFileSync(
@@ -573,6 +592,7 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         }
         logHook("reg add RefreshRate=" + hz + " ok (fam=" + fam + ")");
         cfg.activeHz = hz;
+        cfg.headsetFamily = fam;
         cfg.activeHzMap[fam] = hz;
         if (fam === "quest3" && isHeadsetEnabled(cfg, "quest3") && hz > 104) {
           var q3Arr = Array.isArray(cfg.q3ExtraRates) ? cfg.q3ExtraRates : DEFAULT_Q3_RATES.slice();

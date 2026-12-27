@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const APP_TITLE: &str = "UnLinked";
-pub const APP_VERSION: &str = "5.1.0";
+pub const APP_VERSION: &str = "5.1.1";
 
 pub const REMOTE_HEADSET_KEY: &str = r"Software\Oculus\RemoteHeadset";
 pub const OCULUS_HKLM_KEY: &str = r"Software\Oculus";

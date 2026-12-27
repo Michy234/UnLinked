@@ -34,14 +34,12 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 use crate::adb::detect_adb_headset;
-use crate::asar::{read_ui_hook_config, save_ui_hook_config};
 use crate::config::{TargetMode, HOOK_DLL_NAME};
 use crate::logger;
 use crate::ops::sync_registry_hz_for_connected_headset;
 use crate::pred;
 use crate::win32::{
-    get_oculus_local_dir, read_hkcu_remote_headset, to_wide_null, write_hkcu_remote_headset,
-    CREATE_NO_WINDOW,
+    get_oculus_local_dir, read_hkcu_remote_headset, to_wide_null, CREATE_NO_WINDOW,
 };
 
 static WATCH_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -635,30 +633,9 @@ pub fn run_watch_loop() {
                     let fam = mode.as_family().to_string();
                     let switched = last_headset_fam.as_deref() != Some(fam.as_str());
                     if switched {
-                        // First cap any out-of-range RefreshRate immediately (e.g. Q3 165 Hz -> Q1 104 Hz)
-                        let capped = sync_registry_hz_for_connected_headset(&adb_st);
-                        // Also restore this headset's own saved Hz from activeHzMap when switching back (e.g. Q1 -> Q3)
-                        if capped.is_none() && last_headset_fam.is_some() {
-                            let mut cfg = read_ui_hook_config();
-                            if let Some(&saved_hz) = cfg.active_hz_map.get(&fam) {
-                                let mut reg = read_hkcu_remote_headset();
-                                if reg.refresh_rate != Some(saved_hz) {
-                                    reg.refresh_rate = Some(saved_hz);
-                                    if write_hkcu_remote_headset(&reg).is_ok() {
-                                        cfg.active_hz = Some(saved_hz);
-                                        cfg.headset_family = Some(fam.clone());
-                                        let _ = save_ui_hook_config(&cfg);
-                                        logger::log_event(
-                                            "WATCH",
-                                            &format!(
-                                                "Headset switched to {}: restored RefreshRate = {saved_hz} Hz.",
-                                                mode.display_name()
-                                            ),
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                        // Clamps down out-of-range RefreshRate (Q3 165 -> Q1 104) AND restores saved Hz
+                        // when switching back up (Q1 104 -> Q3 165), even on the first tick after startup.
+                        let _ = sync_registry_hz_for_connected_headset(&adb_st);
                         last_headset_fam = Some(fam);
                     } else {
                         let _ = sync_registry_hz_for_connected_headset(&adb_st);

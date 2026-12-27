@@ -197,14 +197,14 @@ pub fn sync_registry_hz_for_connected_headset(adb: &AdbStatus) -> Option<String>
         ));
     }
 
+    let saved_for_fam = cfg
+        .active_hz_map
+        .get(fam)
+        .copied()
+        .filter(|&h| (60..=max_hz).contains(&h));
+
     if let Some(cur_hz) = reg.refresh_rate {
         if cur_hz > max_hz {
-            let saved_for_fam = cfg
-                .active_hz_map
-                .get(fam)
-                .copied()
-                .filter(|&h| (60..=max_hz).contains(&h));
-
             match saved_for_fam {
                 Some(target_hz) => {
                     reg.refresh_rate = Some(target_hz);
@@ -229,7 +229,33 @@ pub fn sync_registry_hz_for_connected_headset(adb: &AdbStatus) -> Option<String>
                     ));
                 }
             }
+        } else if cfg.headset_family.as_deref() != Some(fam) {
+            if let Some(target_hz) = saved_for_fam {
+                if cur_hz != target_hz {
+                    reg.refresh_rate = Some(target_hz);
+                    reg_dirty = true;
+                    notes.push(format!(
+                        "Switched RefreshRate {cur_hz} -> {target_hz} Hz for {} (restored saved rate).",
+                        mode.display_name()
+                    ));
+                }
+                cfg.active_hz = Some(target_hz);
+            }
+            cfg.headset_family = Some(fam.to_string());
+            cfg_dirty = true;
         }
+    } else if cfg.headset_family.as_deref() != Some(fam) {
+        if let Some(target_hz) = saved_for_fam {
+            reg.refresh_rate = Some(target_hz);
+            reg_dirty = true;
+            cfg.active_hz = Some(target_hz);
+            notes.push(format!(
+                "Restored RefreshRate = {target_hz} Hz for {}.",
+                mode.display_name()
+            ));
+        }
+        cfg.headset_family = Some(fam.to_string());
+        cfg_dirty = true;
     }
 
     if !reg_dirty && !cfg_dirty {
