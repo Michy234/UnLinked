@@ -12,7 +12,7 @@
   <a href="https://github.com/Michy234/UnLinked/releases/latest/download/UnLinked.exe"><strong>Download UnLinked.exe</strong></a> ·
   <a href="https://github.com/Michy234/UnLinked/releases/latest">Latest Release</a> ·
   <a href="TROUBLESHOOTING.md">Troubleshooting</a> ·
-  <a href="https://ko-fi.com/michy234"><img src="https://img.shields.io/badge/Ko--fi-FF5E5B?style=flat&amp;logo=ko-fi&amp;logoColor=white" height="20" align="absmiddle" alt="Support on Ko-fi"></a>
+  <a href="https://ko-fi.com/michy234"><img src="https://img.shields.io/badge/Support%20on-Ko--fi-FF5E5B?style=for-the-badge&amp;logo=ko-fi&amp;logoColor=white" height="22" align="absmiddle" alt="Support on Ko-fi"></a>
 </p>
 
 ---
