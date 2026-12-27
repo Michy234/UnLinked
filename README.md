@@ -11,7 +11,8 @@
 <p align="center">
   <a href="https://github.com/Michy234/UnLinked/releases/latest/download/UnLinked.exe"><strong>Download UnLinked.exe</strong></a> ·
   <a href="https://github.com/Michy234/UnLinked/releases/latest">Latest Release</a> ·
-  <a href="TROUBLESHOOTING.md">Troubleshooting</a>
+  <a href="TROUBLESHOOTING.md">Troubleshooting</a> ·
+  <a href="https://ko-fi.com/michy234">Support on Ko-fi</a>
 </p>
 
 ---
@@ -134,6 +135,10 @@ Output: `target\release\UnLinked.exe`.
 - **[mrrrrrrrrp](https://github.com/mrrrrrrrrp)** — contributor (PR #2: Quest 3 in-Link Advanced submenu, LinkPred controller prediction, and V2 USB fixes)
 - **`bobbyjhonnu-afk`** — bug fixes (PR #1)
 - **MinHook (`v1.3.4`)** by TsudaKageyu — runtime hooking for `LinkPredHook.dll`
+
+## Support
+
+UnLinked is free and open source. If it helped you out and you want to support development, you can leave a tip on **[Ko-fi](https://ko-fi.com/michy234)**.
 
 ## License
 
