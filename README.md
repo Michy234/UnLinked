@@ -6,6 +6,8 @@
 
 <p align="center">
   Unlock custom refresh rates, in-Link tuning, and optional controller prediction (<code>LinkPred</code>) on Meta Horizon Link for Quest 1, Quest Pro, and Quest 3.
+  > [!WARNING]
+  > **ScoreSaber heads-up:** Custom **Controller Prediction (`LinkPred`)** presets/offsets modify controller pose prediction timing and are **probably not allowed under ScoreSaber rules**. Leave Controller Prediction on **Default** if you play ranked Beat Saber.
 </p>
 
 <p align="center">
@@ -69,9 +71,6 @@ Running into a crash or bootloop? Check **[TROUBLESHOOTING.md](TROUBLESHOOTING.m
 | **>170 Hz** | `3104` | `2784` – `3104` | `150 Mbps` | Experimental, may ghost or stutter |
 
 Keep **ASW Off** and **H.264 (5 slices)** for the lowest latency above 120 Hz.
-
-> [!WARNING]
-> **Beat Saber / ScoreSaber heads-up:** Custom **Controller Prediction (`LinkPred`)** presets/offsets modify controller pose prediction timing and are **probably not allowed under ScoreSaber rules**. Leave Controller Prediction on **Default** if you play ranked Beat Saber.
 
 ---
 
