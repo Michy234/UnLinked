@@ -37,7 +37,6 @@ use crate::adb::detect_adb_headset;
 use crate::config::{TargetMode, HOOK_DLL_NAME};
 use crate::logger;
 use crate::ops::sync_registry_hz_for_connected_headset;
-use crate::pred;
 use crate::win32::{
     get_oculus_local_dir, read_hkcu_remote_headset, to_wide_null, CREATE_NO_WINDOW,
 };
@@ -48,10 +47,6 @@ unsafe extern "system" fn watch_ctrl_handler(ctrl_type: u32) -> i32 {
     // CTRL_C_EVENT=0, CTRL_BREAK_EVENT=1, CTRL_CLOSE_EVENT=2, CTRL_SHUTDOWN_EVENT=6
     if matches!(ctrl_type, 0 | 1 | 2 | 6) {
         WATCH_STOP.store(true, std::sync::atomic::Ordering::Release);
-        pred::signal_shutdown_event();
-        if matches!(ctrl_type, 2 | 6) {
-            thread::sleep(Duration::from_millis(700));
-        }
         1
     } else {
         0
@@ -546,8 +541,6 @@ pub fn stop_watcher_direct() -> Result<String, String> {
         let _ = fs::remove_file(&p);
         return Ok("Auto-inject watcher was already stopped (removed stale PID file).".to_string());
     }
-    pred::signal_shutdown_event();
-    thread::sleep(Duration::from_millis(700));
     unsafe {
         let h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
@@ -592,27 +585,16 @@ pub fn run_watch_loop() {
         let _ = windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(watch_ctrl_handler), 1);
     }
 
-    let (h_ev, h_map, view) = pred::create_ipc_handles();
-    let mut pred_watcher = match pred::PredWatcher::new() {
-        Ok(w) => Some(w),
-        Err(e) => {
-            logger::log_event("PRED", &format!("Failed to initialize LinkPred watcher: {e}"));
-            eprintln!("Warning: LinkPred watcher unavailable: {e}");
-            None
-        }
-    };
-
     logger::log_event(
         "WATCH",
         &format!(
-            "Started unified UnLinked watcher (pid={}, ovr_dll={}, pred_active={})",
+            "Started UnLinked watcher (pid={}, ovr_dll={})",
             std::process::id(),
-            dll_path.display(),
-            pred_watcher.is_some()
+            dll_path.display()
         ),
     );
     println!(
-        "UnLinked watcher active: {TARGET_EXE} ({}) + LinkPred client prediction (Ctrl+C to stop)...",
+        "UnLinked watcher active: {TARGET_EXE} ({}) (Ctrl+C to stop)...",
         dll_path.display()
     );
 
@@ -716,26 +698,10 @@ pub fn run_watch_loop() {
             }
         }
 
-        // Fast 50 ms LinkPred client watcher + 500 ms config/RefreshRate hot-sync
-        if let Some(ref mut pw) = pred_watcher {
-            pw.step();
-        }
-
         loop_tick = loop_tick.wrapping_add(1);
         thread::sleep(Duration::from_millis(50));
     }
 
-    pred::signal_shutdown_event();
-    thread::sleep(Duration::from_millis(700));
-    pred::unmap_shared_state(view);
-    unsafe {
-        if !h_map.is_null() {
-            CloseHandle(h_map);
-        }
-        if !h_ev.is_null() {
-            CloseHandle(h_ev);
-        }
-    }
     let _ = fs::remove_file(&pid_file);
 }
 

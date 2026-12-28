@@ -5,11 +5,8 @@
 <h1 align="center">UnLinked</h1>
 
 <p align="center">
-  Unlock custom refresh rates, in-Link tuning, and optional controller prediction (<code>LinkPred</code>) on Meta Horizon Link for Quest 1, Quest Pro, and Quest 3.
+  Unlock custom refresh rates and in-Link tuning on Meta Horizon Link for Quest 1, Quest Pro, and Quest 3.
 </p>
-
-> [!WARNING]
-> **ScoreSaber heads-up:** Custom **Controller Prediction (`LinkPred`)** presets/offsets modify controller pose prediction timing and are **probably not allowed under ScoreSaber rules**. Leave Controller Prediction on **Default** if you play ranked Beat Saber.
 
 <p align="center">
   <a href="https://github.com/Michy234/UnLinked/releases/latest/download/UnLinked.exe"><strong>Download UnLinked.exe</strong></a> ·
@@ -86,7 +83,7 @@ UnLinked.exe --gui --target quest3 --advanced :: Open Quest 3 Advanced settings 
 UnLinked.exe --target quest3 --install        :: Install patch (quest1, questpro, or quest3)
 UnLinked.exe --inject                         :: Inject ovr_timing_hook.dll (Quest 3 >120 Hz)
 UnLinked.exe --restart-link-service           :: Restart OVRService cleanly
-UnLinked.exe --watch                          :: Background watcher (OVRServer + LinkPred)
+UnLinked.exe --watch                          :: Background watcher (OVRServer auto-inject)
 UnLinked.exe --stop-watch                     :: Stop the background watcher
 UnLinked.exe --set-hz 165                     :: Set RefreshRate (60-240) and sync ADB props
 UnLinked.exe --reset-hz                       :: Clear RefreshRate override and scaling props
@@ -94,10 +91,6 @@ UnLinked.exe --set-render-res 4128            :: Set render width (auto or 2048-
 UnLinked.exe --set-encode-width 3104          :: Set encode width (auto or 1600-4096)
 UnLinked.exe --set-bitrate 200                :: Set H.264 5-slice bitrate (100-300 Mbps)
 UnLinked.exe --set-asw off                    :: Toggle Async Spacewarp (on / off)
-UnLinked.exe --pred-preset 90                 :: Controller prediction (off, 72, 90, 120, 144, custom)
-UnLinked.exe --pred-offset 5.5                :: Custom prediction offset in ms (-25.0 to 50.0)
-UnLinked.exe --pred-calibrate                 :: Save live OculusDash.exe lead time
-UnLinked.exe --pred-status                    :: Show active prediction preset and telemetry
 UnLinked.exe --diagnose                       :: Check latest OVRService log for bottlenecks
 UnLinked.exe --fix-launch                     :: Recover Meta Horizon Link if it won't launch
 UnLinked.exe --remove                         :: Uninstall patch and restore stock Link
@@ -109,13 +102,9 @@ UnLinked.exe --export-log                     :: Export a redacted support log
 <details>
 <summary><strong>Building from Source</strong></summary>
 
-Requires Windows x64, Visual Studio 2022 (C++20 / CMake), and Rust (`x86_64-pc-windows-msvc`):
+Requires Windows x64 and Rust (`x86_64-pc-windows-msvc`):
 
 ```powershell
-cmake -S linkpred -B linkpred/build -A x64
-cmake --build linkpred/build --config Release
-.\linkpred\build\Release\LinkPredTests.exe
-
 cargo test --release --manifest-path hook/Cargo.toml
 cargo build --release --manifest-path hook/Cargo.toml
 
@@ -135,9 +124,8 @@ Output: `target\release\UnLinked.exe`.
 - **[Monterey Club](https://discord.gg/6JSH88u2Rd)** (`#community-methods`) — Quest 1 90/104 Hz boot images and community research
 - **[CreoleVR/quest-pro-display-overclock](https://github.com/CreoleVR/quest-pro-display-overclock)** — Quest Pro 100–180 Hz display overclock
 - **[starseed12345/QuestStack](https://github.com/starseed12345/QuestStack)** — Quest 1 rooting tool (GPL-3.0)
-- **[mrrrrrrrrp](https://github.com/mrrrrrrrrp)** — contributor (PR #2: Quest 3 in-Link Advanced submenu, LinkPred controller prediction, and V2 USB fixes)
+- **[mrrrrrrrrp](https://github.com/mrrrrrrrrp)** — contributor (PR #2: Quest 3 in-Link Advanced submenu and V2 USB fixes)
 - **`bobbyjhonnu-afk`** — bug fixes (PR #1)
-- **MinHook (`v1.3.4`)** by TsudaKageyu — runtime hooking for `LinkPredHook.dll`
 
 ## Support
 

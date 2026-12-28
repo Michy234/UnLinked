@@ -977,15 +977,6 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
     return null;
   }
 
-  function readPredState() {
-    try {
-      var p = path.join(process.env.LOCALAPPDATA || "", "LinkPred", "pred_state.json");
-      var obj = JSON.parse(fs.readFileSync(p, "utf8"));
-      if (obj && typeof obj === "object") return obj;
-    } catch (e) {}
-    return { preset: "off", custom_offset_ms: 0.0 };
-  }
-
   function resolveUnlinkedExe(cfg) {
     if (cfg && typeof cfg.unlinkedExePath === "string" && cfg.unlinkedExePath.trim()) {
       try {
@@ -1237,10 +1228,6 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       var curDbr = typeof famProf.DBR === "number" ? famProf.DBR === 1 : null;
       var curAswDis = readRegDword("HKLM\\Software\\Oculus", "AswDisabled");
       var curAswOn = curAswDis === 0;
-      var predSt = readPredState();
-      var curPred = String(predSt.preset || "off").toLowerCase();
-      var curPredOff = Number(predSt.custom_offset_ms || 0);
-      if (!Number.isFinite(curPredOff)) curPredOff = 0;
 
       function paintRangeTrack(el) {
         var mn = Number(el.min || 0);
@@ -1589,95 +1576,11 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
       aswRow.appendChild(aswToggle);
       panel.appendChild(aswRow);
 
-      // 4. Controller Prediction (LinkPred)
-      var predHdr = document.createElement("div");
-      predHdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px 0;";
-      var predTitle = document.createElement("span");
-      predTitle.textContent = "Controller Prediction";
-      predTitle.style.cssText = "font-size:14px;font-weight:400;color:" + txtCol + ";";
-      var predLive = document.createElement("span");
-      predLive.textContent = "Live";
-      predLive.style.cssText = "font-size:12.5px;color:" + mutedCol + ";";
-      predHdr.appendChild(predTitle);
-      predHdr.appendChild(predLive);
-      panel.appendChild(predHdr);
-
-      var customPredRow = document.createElement("div");
-      customPredRow.style.cssText = "display:none;align-items:center;gap:10px;margin-top:10px;";
-      var predSlider = document.createElement("input");
-      predSlider.type = "range";
-      predSlider.min = "-25";
-      predSlider.max = "50";
-      predSlider.step = "0.5";
-      predSlider.value = String(curPredOff);
-      predSlider.style.cssText = "flex:1;";
-      var predValLbl = document.createElement("span");
-      predValLbl.style.cssText = "font-size:12.5px;min-width:56px;text-align:right;color:" + txtCol + ";";
-      predValLbl.textContent = (curPredOff >= 0 ? "+" : "") + curPredOff.toFixed(1) + " ms";
-      paintRangeTrack(predSlider);
-      predSlider.addEventListener("input", function () {
-        curPredOff = Number(predSlider.value);
-        paintRangeTrack(predSlider);
-        predValLbl.textContent = (curPredOff >= 0 ? "+" : "") + curPredOff.toFixed(1) + " ms";
-      });
-      predSlider.addEventListener("change", function () {
-        curPredOff = Number(predSlider.value);
-        runUnlinkedCli(readConfig(), ["--pred-preset", "custom", "--pred-offset", curPredOff.toFixed(2)], function (err, out) {
-          setStatus(err ? ("Error: " + (out || err.message)) : "Prediction updated.", err ? "#ff8080" : txtCol);
-        });
-      });
-      customPredRow.appendChild(predSlider);
-      customPredRow.appendChild(predValLbl);
-
-      function syncCustomPredRow() {
-        customPredRow.style.display = curPred === "custom" ? "flex" : "none";
-      }
-
-      var predChips = makeChipRow(
-        [
-          { label: "Default", val: "off" },
-          { label: "72 Hz", val: "72" },
-          { label: "90 Hz", val: "90" },
-          { label: "120 Hz", val: "120" },
-          { label: "144 Hz", val: "144" },
-          { label: "Custom", val: "custom" },
-        ],
-        function () { return curPred; },
-        function (val) {
-          curPred = val;
-          syncCustomPredRow();
-          var cliArgs = val === "custom"
-            ? ["--pred-preset", "custom", "--pred-offset", curPredOff.toFixed(2)]
-            : ["--pred-preset", val];
-          runUnlinkedCli(readConfig(), cliArgs, function (err, out) {
-            setStatus(err ? ("Error: " + (out || err.message)) : "Prediction updated.", err ? "#ff8080" : txtCol);
-          });
-        }
-      );
-      panel.appendChild(predChips.row);
-      syncCustomPredRow();
-      panel.appendChild(customPredRow);
-
-      // Footer bar inside Advanced panel: status + Calibrate Hz (use Link's own Save & Restart below)
+      // Footer bar inside Advanced panel: status (+ 104 Hz preset on Quest 1)
       var foot = document.createElement("div");
       foot.style.cssText =
         "display:flex;align-items:center;justify-content:space-between;gap:10px;" +
         "margin-top:14px;padding-top:12px;border-top:1px solid " + lineCol + ";";
-
-      var calBtn = document.createElement("button");
-      calBtn.type = "button";
-      calBtn.textContent = "Calibrate Hz";
-      calBtn.style.cssText =
-        "height:30px;padding:0 16px;border-radius:" + btnRad + ";border:0;cursor:pointer;" +
-        "background:" + btnBg + ";color:" + txtCol + ";font-family:" + fontFam + ";font-size:12.5px;font-weight:600;transition:background-color 150ms;";
-      calBtn.addEventListener("click", function (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        setStatus("Calibrating...", mutedCol);
-        runUnlinkedCli(readConfig(), ["--pred-calibrate"], function (err, out) {
-          setStatus(err ? (out || err.message) : (out || "Calibrated."), err ? "#ff8080" : txtCol);
-        });
-      });
 
       foot.appendChild(statusEl);
       if (isQ1) {
@@ -1703,7 +1606,6 @@ pub const HOOK_JS_SOURCE: &str = r##"// Meta Horizon Link Custom Refresh Rate UI
         });
         foot.appendChild(presetBtn);
       }
-      foot.appendChild(calBtn);
       panel.appendChild(foot);
 
       toggleBtn.addEventListener("click", function (ev) {
@@ -2822,7 +2724,6 @@ mod tests {
         assert!(HOOK_JS_SOURCE.contains("EncodeWidth"));
         assert!(HOOK_JS_SOURCE.contains("BitrateMbps"));
         assert!(HOOK_JS_SOURCE.contains("--set-asw"));
-        assert!(HOOK_JS_SOURCE.contains("--pred-preset"));
         assert!(HOOK_JS_SOURCE.contains("--restart-link-service"));
         assert_eq!(
             HOOK_JS_SOURCE.matches('{').count(),

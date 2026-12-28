@@ -1,1 +1,2 @@
-- fix: switching from Quest 1 back to Quest 3 now restores your saved refresh rate instead of keeping 104 Hz
+- chore: removed controller prediction (LinkPred) completely for Beat Saber leaderboard safety
+- fix: automatically removes leftover LinkPred files on startup

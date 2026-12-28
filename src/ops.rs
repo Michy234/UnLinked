@@ -459,9 +459,6 @@ pub fn format_status_report(asar_path: &Path, adb_path: Option<&str>) -> String 
         ));
     }
 
-    lines.push(String::new());
-    lines.push(crate::pred::format_pred_status());
-
     lines.join("\n")
 }
 
@@ -1037,15 +1034,6 @@ pub fn install_patch_for_target_with_q1_hz(
                 logger::log_lines("INSTALL", &logs);
                 return (false, logs);
             }
-        }
-
-        match crate::pred::extract_pred_hook_dll() {
-            Ok(p) => {
-                logs.push(format!("Extracted LinkPred hook DLL to {}.", p.display()));
-                let cfg = crate::pred::load_pred_config();
-                let _ = crate::pred::save_and_sync_pred_config(&cfg, active_hz);
-            }
-            Err(e) => logs.push(format!("Warning extracting LinkPredHook.dll: {e}")),
         }
 
         if let Ok(true) = ensure_forced_five_slices() {
@@ -1798,11 +1786,6 @@ pub fn set_hz_action(hz: u32, adb_path: Option<&str>) -> (bool, Vec<String>) {
         logs.push(format!("Warning updating UI hook config: {e}"));
     }
 
-    match crate::pred::sync_for_hz(Some(hz)) {
-        Ok(eff) => logs.push(format!("Synced controller prediction: {}.", eff.summary)),
-        Err(e) => logs.push(format!("Warning syncing controller prediction: {e}")),
-    }
-
     if adb_info.connected && adb_info.supported {
         match apply_headset_refresh_props(adb_path, hz) {
             Ok(m) => logs.push(m),
@@ -1842,9 +1825,6 @@ pub fn reset_hz_action(adb_path: Option<&str>) -> (bool, Vec<String>) {
     }
     if let Some(m) = clear_q3_refresh_props(adb_path) {
         logs.push(m);
-    }
-    if let Ok(eff) = crate::pred::sync_for_hz(None) {
-        logs.push(format!("Synced controller prediction: {}.", eff.summary));
     }
     logger::log_lines("RESETHZ", &logs);
     (true, logs)
@@ -2141,10 +2121,6 @@ pub fn set_asw_action(enabled: bool) -> (bool, Vec<String>) {
         }
     }
 
-    let mut pcfg = crate::pred::load_pred_config();
-    pcfg.asw_enabled = Some(enabled);
-    let _ = crate::pred::save_pred_config(&pcfg);
-
     if !live_ok {
         logs.push(format!(
             "Saved ASW preference ({}). Start Link or run as Admin to persist across restarts.",
@@ -2157,11 +2133,71 @@ pub fn set_asw_action(enabled: bool) -> (bool, Vec<String>) {
 }
 
 pub fn query_asw_enabled() -> bool {
-    let pcfg = crate::pred::load_pred_config();
-    if let Some(v) = pcfg.asw_enabled {
-        return v;
-    }
     read_asw_disabled().map(|d| d == 0).unwrap_or(false)
+}
+
+pub fn active_link_hz() -> u32 {
+    if let Some(hz) = read_hkcu_remote_headset().refresh_rate {
+        if (60..=240).contains(&hz) {
+            return hz;
+        }
+    }
+    let ui_cfg = read_ui_hook_config();
+    if let Some(hz) = ui_cfg
+        .active_hz_map
+        .get("quest3")
+        .copied()
+        .or(ui_cfg.active_hz)
+    {
+        if (60..=240).contains(&hz) {
+            return hz;
+        }
+    }
+    120
+}
+
+pub fn cleanup_legacy_linkpred() {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(|u| PathBuf::from(u).join("AppData").join("Local"))
+        });
+    let Some(base_dir) = base else { return };
+    let dir = base_dir.join("LinkPred");
+    if !dir.exists() {
+        return;
+    }
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => logger::log_event(
+            "CLEANUP",
+            &format!("Removed legacy LinkPred directory: {}", dir.display()),
+        ),
+        Err(err) => {
+            // If a DLL inside is still loaded by a running VR client, remove all unlocked entries now.
+            let mut removed = 0usize;
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    let ok = if p.is_dir() {
+                        std::fs::remove_dir_all(&p).is_ok()
+                    } else {
+                        std::fs::remove_file(&p).is_ok()
+                    };
+                    if ok {
+                        removed += 1;
+                    }
+                }
+            }
+            logger::log_event(
+                "CLEANUP",
+                &format!(
+                    "Partial cleanup of legacy LinkPred directory ({removed} entries removed, remaining locked: {err}): {}",
+                    dir.display()
+                ),
+            );
+        }
+    }
 }
 
 #[cfg(test)]

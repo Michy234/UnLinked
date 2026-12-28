@@ -5,7 +5,6 @@ use eframe::egui::{
 use std::cell::Cell;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -21,21 +20,17 @@ use crate::config::{
     REPO_URL,
 };
 use crate::diagnostics::{diagnose_latest_log, DiagnoseReport};
-use crate::hook::is_watcher_running;
 use crate::logger::export_support_log;
 use crate::ops::{
-    download_adb_action, download_and_launch_queststack_action, ensure_forced_five_slices,
-    fix_link_wont_launch, get_full_status, inject_hook_action, install_headset_timing_module,
-    install_patch_for_target, install_patch_for_target_with_q1_hz, is_q1_root_missing,
-    query_asw_enabled, quest3_render_height_for_width, remove_patch_for_target,
-    restart_link_service_action, set_asw_action, set_bitrate_action, set_encode_width_action,
-    set_hz_action, set_render_resolution_action, start_watcher_action, stop_watcher_action,
-    validate_q1_boot_for_target_hz, FullStatus, BITRATE_DEFAULT_MBPS, BITRATE_MAX_MBPS,
-    BITRATE_MIN_MBPS, Q3_ENCODE_WIDTH_DEFAULT, Q3_RENDER_WIDTH_MAX, Q3_RENDER_WIDTH_MIN,
-    Q3_RENDER_WIDTH_NATIVE, Q3_SAFE_HZ_CEILING,
-};
-use crate::pred::{
-    self, ClientTelemetry, PredConfig, PredPreset, MAX_OFFSET_MS, MIN_OFFSET_MS,
+    active_link_hz, download_adb_action, download_and_launch_queststack_action,
+    ensure_forced_five_slices, fix_link_wont_launch, get_full_status, inject_hook_action,
+    install_headset_timing_module, install_patch_for_target, install_patch_for_target_with_q1_hz,
+    is_q1_root_missing, query_asw_enabled, quest3_render_height_for_width,
+    remove_patch_for_target, restart_link_service_action, set_asw_action, set_bitrate_action,
+    set_encode_width_action, set_hz_action, set_render_resolution_action, start_watcher_action,
+    stop_watcher_action, validate_q1_boot_for_target_hz, FullStatus, BITRATE_DEFAULT_MBPS,
+    BITRATE_MAX_MBPS, BITRATE_MIN_MBPS, Q3_ENCODE_WIDTH_DEFAULT, Q3_RENDER_WIDTH_MAX,
+    Q3_RENDER_WIDTH_MIN, Q3_RENDER_WIDTH_NATIVE, Q3_SAFE_HZ_CEILING,
 };
 use crate::updater::{
     self, DownloadProgress, UpdateInfo,
@@ -517,25 +512,8 @@ pub struct UnLinkedApp {
     encode_width_opt: Option<u32>,
     bitrate_mbps: u32,
     asw_enabled: bool,
-    pred_cfg: PredConfig,
-    pred_active_hz: u32,
-    pred_telemetry: Vec<ClientTelemetry>,
-    pred_last_poll: Instant,
-    pred_gui_stop: Arc<AtomicBool>,
-    pred_gui_thread: Option<thread::JoinHandle<()>>,
-}
-
-impl Drop for UnLinkedApp {
-    fn drop(&mut self) {
-        self.pred_gui_stop.store(true, Ordering::Release);
-        if let Some(handle) = self.pred_gui_thread.take() {
-            let _ = handle.join();
-        }
-        if !is_watcher_running() {
-            pred::signal_shutdown_event();
-            thread::sleep(Duration::from_millis(700));
-        }
-    }
+    active_hz: u32,
+    hz_last_poll: Instant,
 }
 
 impl UnLinkedApp {
@@ -578,34 +556,7 @@ impl UnLinkedApp {
             .unwrap_or(BITRATE_DEFAULT_MBPS)
             .clamp(BITRATE_MIN_MBPS, BITRATE_MAX_MBPS);
         let asw_enabled = query_asw_enabled();
-
-        let pred_cfg = pred::load_pred_config();
-        let pred_active_hz = pred::active_link_hz();
-        let _ = pred::save_and_sync_pred_config(&pred_cfg, Some(pred_active_hz));
-
-        let pred_gui_stop = Arc::new(AtomicBool::new(false));
-        let stop_clone = pred_gui_stop.clone();
-        let pred_gui_thread = Some(thread::spawn(move || {
-            let (h_ev, h_map, view) = pred::create_ipc_handles();
-            let mut pw = pred::PredWatcher::new().ok();
-            while !stop_clone.load(Ordering::Acquire) {
-                if let Some(ref mut w) = pw {
-                    w.step();
-                } else {
-                    pw = pred::PredWatcher::new().ok();
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-            pred::unmap_shared_state(view);
-            unsafe {
-                if !h_map.is_null() {
-                    windows_sys::Win32::Foundation::CloseHandle(h_map);
-                }
-                if !h_ev.is_null() {
-                    windows_sys::Win32::Foundation::CloseHandle(h_ev);
-                }
-            }
-        }));
+        let active_hz = active_link_hz();
 
         let (tx, rx) = mpsc::channel();
         let now = Instant::now();
@@ -656,18 +607,14 @@ impl UnLinkedApp {
             q1_tex,
             qpro_tex,
             q3_tex,
-            custom_hz_input: pred_active_hz.to_string(),
+            custom_hz_input: active_hz.to_string(),
             app_width_auto,
             app_width,
             encode_width_opt,
             bitrate_mbps,
             asw_enabled,
-            pred_cfg,
-            pred_active_hz,
-            pred_telemetry: Vec::new(),
-            pred_last_poll: now - Duration::from_secs(10),
-            pred_gui_stop,
-            pred_gui_thread,
+            active_hz,
+            hz_last_poll: now - Duration::from_secs(10),
         };
         app.spawn_refresh_status(&cc.egui_ctx);
         app.spawn_check_update(&cc.egui_ctx, true);
@@ -1000,8 +947,8 @@ impl UnLinkedApp {
                 } => {
                     self.busy = BusyKind::Idle;
                     self.append_log(&logs);
-                    self.pred_active_hz = pred::active_link_hz();
-                    self.custom_hz_input = self.pred_active_hz.to_string();
+                    self.active_hz = active_link_hz();
+                    self.custom_hz_input = self.active_hz.to_string();
                     if ok {
                         if title == "Uninstall Patch" {
                             self.q3_auto_stage = Q3AutoStage::Idle;
@@ -1079,15 +1026,10 @@ impl UnLinkedApp {
         }
     }
 
-    fn poll_prediction_telemetry(&mut self, ctx: &egui::Context) {
-        if self.pred_last_poll.elapsed() >= Duration::from_secs(1) {
-            self.pred_last_poll = Instant::now();
-            let hz = pred::active_link_hz();
-            if hz != self.pred_active_hz {
-                self.pred_active_hz = hz;
-                let _ = pred::sync_pred_config(&self.pred_cfg, Some(hz));
-            }
-            self.pred_telemetry = pred::read_live_telemetry();
+    fn poll_active_hz(&mut self, ctx: &egui::Context) {
+        if self.hz_last_poll.elapsed() >= Duration::from_secs(1) {
+            self.hz_last_poll = Instant::now();
+            self.active_hz = active_link_hz();
         }
         ctx.request_repaint_after(Duration::from_secs(1));
     }
@@ -1500,7 +1442,7 @@ impl UnLinkedApp {
     // --- Screen 2: Quest 3 Automated Wizard (NO manual clicking through steps!) ---
     fn render_quest3_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         if self.q3_show_in_app_panel {
-            self.poll_prediction_telemetry(ctx);
+            self.poll_active_hz(ctx);
             self.render_q3_in_app_controls(ctx, ui);
             return;
         }
@@ -1819,10 +1761,10 @@ impl UnLinkedApp {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format!("Target {} Hz", self.pred_active_hz))
+                    RichText::new(format!("Target {} Hz", self.active_hz))
                         .size(12.0)
                         .strong()
-                        .color(if self.pred_active_hz > Q3_SAFE_HZ_CEILING {
+                        .color(if self.active_hz > Q3_SAFE_HZ_CEILING {
                             pal().on_wctr
                         } else {
                             pal().primary
@@ -1838,7 +1780,7 @@ impl UnLinkedApp {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     for hz in [120u32, 144, 165, 200, 207, 240] {
-                        let sel = self.pred_active_hz == hz;
+                        let sel = self.active_hz == hz;
                         let bg = if sel { pal().primary } else { pal().surf_max };
                         let fg = if sel { pal().on_prim } else { pal().text };
                         if m3_tonal_pill_btn(ui, &format!("{hz} Hz"), bg, fg, !self.is_busy()).clicked() {
@@ -1943,56 +1885,6 @@ impl UnLinkedApp {
                 });
                 let h = quest3_render_height_for_width(self.app_width);
                 ui.label(RichText::new(format!("Active width preview: {}×{h}", self.app_width)).size(11.0).color(pal().text_var));
-            });
-            ui.add_space(10.0);
-
-            // Controller Prediction
-            m3_tonal_card(pal().surf).show(ui, |ui| {
-                ui.label(RichText::new("Controller Prediction").size(15.0).strong().color(pal().text));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    for (preset, lbl) in [
-                        (PredPreset::Off, "Default"),
-                        (PredPreset::Match72, "72"),
-                        (PredPreset::Match90, "90"),
-                        (PredPreset::Match120, "120"),
-                        (PredPreset::Match144, "144"),
-                    ] {
-                        let sel = self.pred_cfg.preset == preset;
-                        if m3_tonal_pill_btn(
-                            ui,
-                            lbl,
-                            if sel { pal().primary } else { pal().surf_max },
-                            if sel { pal().on_prim } else { pal().text },
-                            true,
-                        )
-                        .clicked()
-                        {
-                            self.pred_cfg.preset = preset;
-                            let _ = pred::save_and_sync_pred_config(&self.pred_cfg, Some(self.pred_active_hz));
-                        }
-                    }
-                    if m3_tonal_pill_btn(ui, "Calibrate", pal().sec_ctr, pal().on_sctr, true).clicked() {
-                        match pred::calibrate_current_hz_from_telemetry() {
-                            Ok((hz, lead_ms, _)) => {
-                                self.pred_cfg = pred::load_pred_config();
-                                self.show_toast(true, format!("Calibrated {hz} Hz ({lead_ms:.2} ms)"));
-                            }
-                            Err(e) => self.show_toast(false, e),
-                        }
-                    }
-                });
-                let eff = pred::compute_effective_pred(&self.pred_cfg, self.pred_active_hz);
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Offset: {:+.2} ms", eff.offset_ms)).size(11.5).color(pal().text_var));
-                    let mut ov = self.pred_cfg.custom_offset_ms;
-                    if ui.add(egui::Slider::new(&mut ov, MIN_OFFSET_MS..=MAX_OFFSET_MS).suffix(" ms")).changed() {
-                        self.pred_cfg.preset = PredPreset::Custom;
-                        self.pred_cfg.custom_offset_ms = ov;
-                        let _ = pred::save_and_sync_pred_config(&self.pred_cfg, Some(self.pred_active_hz));
-                    }
-                });
             });
         });
     }
@@ -2494,14 +2386,13 @@ impl UnLinkedApp {
         });
 
         ui.add_space(18.0);
-        let entries: [(&str, &str, Option<&str>); 8] = [
+        let entries: [(&str, &str, Option<&str>); 7] = [
             ("Michy234", "Creator & maintainer", Some(REPO_URL)),
             (MONTEREY_CLUB_NAME, "#community-methods · Quest 1 boot images", Some(Q1_DISCORD_URL)),
             ("CreoleVR", "Quest Pro 100–180 Hz display overclock", Some(QPRO_OC_URL)),
             ("QuestStack", "starseed12345 · Quest 1 root (GPL-3.0)", Some(QUESTSTACK_REPO_URL)),
-            ("mrrrrrrrrp", "PR #2 · LinkPred, in-Link UI & V2 USB fixes", Some("https://github.com/mrrrrrrrrp")),
+            ("mrrrrrrrrp", "PR #2 · in-Link Advanced UI & V2 USB fixes", Some("https://github.com/mrrrrrrrrp")),
             ("bobbyjhonnu-afk", "PR #1 · bug fixes", None),
-            ("TsudaKageyu", "MinHook v1.3.4 runtime hooking", None),
             ("GPL-3.0", "Open-source license", Some(REPO_URL)),
         ];
 

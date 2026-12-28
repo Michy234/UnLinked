@@ -9,7 +9,6 @@ mod gui;
 mod hook;
 mod logger;
 mod ops;
-mod pred;
 mod updater;
 mod win32;
 
@@ -51,11 +50,6 @@ struct CliArgs {
     restart_link_service: bool,
     watch: bool,
     stop_watch: bool,
-    pred_watch: bool,
-    pred_status: bool,
-    pred_preset: Option<pred::PredPreset>,
-    pred_offset: Option<f64>,
-    pred_calibrate: bool,
     set_bitrate: Option<u32>,
     set_encode_width: Option<Option<u32>>,
     set_render_res: Option<Option<u32>>,
@@ -86,11 +80,6 @@ impl CliArgs {
             || self.restart_link_service
             || self.watch
             || self.stop_watch
-            || self.pred_watch
-            || self.pred_status
-            || self.pred_preset.is_some()
-            || self.pred_offset.is_some()
-            || self.pred_calibrate
             || self.set_bitrate.is_some()
             || self.set_encode_width.is_some()
             || self.set_render_res.is_some()
@@ -123,11 +112,6 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
         restart_link_service: false,
         watch: false,
         stop_watch: false,
-        pred_watch: false,
-        pred_status: false,
-        pred_preset: None,
-        pred_offset: None,
-        pred_calibrate: false,
         set_bitrate: None,
         set_encode_width: None,
         set_render_res: None,
@@ -182,9 +166,6 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
             "--restart-link-service" => args.restart_link_service = true,
             "--watch" => args.watch = true,
             "--stop-watch" => args.stop_watch = true,
-            "--pred-watch" => args.pred_watch = true,
-            "--pred-status" => args.pred_status = true,
-            "--pred-calibrate" => args.pred_calibrate = true,
             "--set-bitrate" => {
                 let raw_b = parse_str_flag("--set-bitrate", next())?;
                 let val = raw_b.parse::<u32>().map_err(|_| {
@@ -239,21 +220,6 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
                     _ => return Err(format!("Invalid --set-asw '{raw_a}'. Expected on or off.")),
                 };
                 args.set_asw = Some(val);
-                i += 1;
-            }
-            "--pred-preset" => {
-                let raw_p = parse_str_flag("--pred-preset", next())?;
-                args.pred_preset = Some(pred::PredPreset::from_cli(&raw_p).ok_or_else(|| {
-                    format!("Invalid --pred-preset '{raw_p}'. Expected off, 72, 90, 120, 144, or custom.")
-                })?);
-                i += 1;
-            }
-            "--pred-offset" => {
-                let raw_o = parse_str_flag("--pred-offset", next())?;
-                let val = raw_o.parse::<f64>().map_err(|_| {
-                    format!("Invalid --pred-offset '{raw_o}'. Expected number in [-25.0, 50.0].")
-                })?;
-                args.pred_offset = Some(pred::clamp_offset_ms(val));
                 i += 1;
             }
             "--reset-hz" => args.reset_hz = true,
@@ -311,14 +277,13 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
 
 fn print_help() {
     println!(
-        "{APP_TITLE} v{APP_VERSION} - Meta Horizon Link refresh-rate unlocker + controller prediction presets
+        "{APP_TITLE} v{APP_VERSION} - Meta Horizon Link refresh-rate unlocker
 
 USAGE:
   UnLinked.exe [OPTIONS]
 
 Launch without arguments to open the native desktop window with headset mode selection.
-After installing, pick your refresh rate directly inside Meta Horizon Link -> Devices -> Graphics Preferences,
-and switch controller prediction presets (native/default / 72 / 90 / 120 / 144 / Custom) right inside UnLinked.
+After installing, pick your refresh rate directly inside Meta Horizon Link -> Devices -> Graphics Preferences.
 
 OPTIONS:
   -h, --help                Show this help message
@@ -327,17 +292,12 @@ OPTIONS:
       --ui-mode <MODE>      Control UI mode: meta (inside Meta Horizon Link), app (UnLinked UI), or choose
       --advanced            Open directly into Quest 3 Advanced settings (app UI mode)
       --target <MODE>       Select headset mode: quest1, questpro, or quest3
-      --install             Install the Meta Horizon Link patch (and Quest 3 hook / LinkPred hook DLL)
+      --install             Install the Meta Horizon Link patch (and Quest 3 hook DLL)
       --remove              Remove the patch, hook DLL, app.asar.bak restore, and overrides (also accepts --reset)
       --inject              Extract and inject ovr_timing_hook.dll into OVRServer_x64.exe (Quest 3 >120 Hz)
       --restart-link-service Restart OVRService cleanly and re-enable High-Hz Mode if active
-      --watch               Run elevated background watcher for OVRServer + LinkPred client prediction
+      --watch               Run elevated background watcher for OVRServer_x64.exe
       --stop-watch          Stop the running auto-inject watcher
-      --pred-watch          Run LinkPred client-only prediction watcher (no OVRServer hook)
-      --pred-status         Show controller prediction preset, active Link Hz, and live telemetry
-      --pred-preset <P>     Set prediction preset: native/default, 72, 90, 120, 144, or custom
-      --pred-offset <MS>    Set custom controller prediction offset in ms ([-25.0, 50.0])
-      --pred-calibrate      Save live OculusDash.exe lead time for the active Link refresh rate
       --set-render-res <W>  Set Quest 3 Rendering Resolution width (auto or 2048-5408)
       --set-encode-width <W> Set Quest 3 Encode Width (auto or 1600-4096) with H.264 5-slice locked
       --set-bitrate <MBPS>  Set Quest 3 H.264 5-slice bitrate (100-300 Mbps)
@@ -427,6 +387,7 @@ fn main() {
             asar_path.display()
         ),
     );
+    ops::cleanup_legacy_linkpred();
 
     if args.gui || !args.has_any_action() {
         if !args.gui && (args.no_restart || args.force) {
@@ -444,57 +405,12 @@ fn main() {
         ));
     }
 
-    if !args.watch && !args.pred_watch {
+    if !args.watch {
         attach_parent_console_if_cli();
     }
 
     if args.watch {
         hook::run_watch_loop();
-        return;
-    }
-
-    if args.pred_watch {
-        if let Err(e) = pred::run_pred_watch_loop() {
-            eprintln!("{e}");
-            process::exit(1);
-        }
-        return;
-    }
-
-    if args.pred_preset.is_some() || args.pred_offset.is_some() {
-        let mut cfg = pred::load_pred_config();
-        if let Some(p) = args.pred_preset {
-            cfg.preset = p;
-        }
-        if let Some(off) = args.pred_offset {
-            cfg.custom_offset_ms = off;
-            if args.pred_preset.is_none() {
-                cfg.preset = pred::PredPreset::Custom;
-            }
-        }
-        match pred::save_and_sync_pred_config(&cfg, None) {
-            Ok(eff) => println!("Controller prediction updated: {}", eff.summary),
-            Err(e) => {
-                eprintln!("{e}");
-                process::exit(1);
-            }
-        }
-    }
-
-    if args.pred_calibrate {
-        match pred::calibrate_current_hz_from_telemetry() {
-            Ok((hz, lead, eff)) => {
-                println!("Calibrated {hz} Hz lead = {lead:.2} ms -> {}", eff.summary);
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                process::exit(1);
-            }
-        }
-    }
-
-    if args.pred_status {
-        println!("{}", pred::format_pred_status());
         return;
     }
 
