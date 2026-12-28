@@ -34,6 +34,10 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 use crate::adb::detect_adb_headset;
+use crate::asar::{
+    apply_asar_patch, check_asar_status, find_app_asar, read_ui_hook_config,
+    sync_unlinked_exe_path_if_installed,
+};
 use crate::config::{TargetMode, HOOK_DLL_NAME};
 use crate::logger;
 use crate::ops::sync_registry_hz_for_connected_headset;
@@ -604,9 +608,38 @@ pub fn run_watch_loop() {
     let mut zombie_since: Option<Instant> = None;
     let mut last_zombie_recover = Instant::now() - Duration::from_secs(30);
     let mut last_headset_fam: Option<String> = None;
+    let asar_path = find_app_asar(None);
+    let mut last_asar_sig: Option<(u64, Option<std::time::SystemTime>)> = None;
     let mut loop_tick = 0u32;
 
     while !WATCH_STOP.load(std::sync::atomic::Ordering::Acquire) {
+        // Every ~30 s (600 * 50 ms), check if Meta Horizon Link updated app.asar and re-apply patch.
+        if (loop_tick % 600) == 0 {
+            if let Ok(meta) = fs::metadata(&asar_path) {
+                let sig = (meta.len(), meta.modified().ok());
+                if last_asar_sig != Some(sig) {
+                    last_asar_sig = Some(sig);
+                    let cfg = read_ui_hook_config();
+                    if !cfg.enabled_headsets.is_empty() {
+                        let st = check_asar_status(&asar_path);
+                        if st.exists && st.unknown == 0 && st.pending > 0 {
+                            sync_unlinked_exe_path_if_installed();
+                            match apply_asar_patch(&asar_path) {
+                                Ok(msg) => logger::log_event(
+                                    "WATCH",
+                                    &format!("Auto-reapplied Link patch after app.asar change: {msg}"),
+                                ),
+                                Err(e) => logger::log_event(
+                                    "WATCH",
+                                    &format!("Auto-reapply Link patch failed: {e}"),
+                                ),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Check connected USB headset every ~2 s (40 * 50 ms) and auto-sync RefreshRate on swap
         if (loop_tick % 40) == 0 {
             let adb_st = detect_adb_headset(None);

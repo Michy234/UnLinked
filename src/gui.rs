@@ -22,15 +22,16 @@ use crate::config::{
 use crate::diagnostics::{diagnose_latest_log, DiagnoseReport};
 use crate::logger::export_support_log;
 use crate::ops::{
-    active_link_hz, download_adb_action, download_and_launch_queststack_action,
-    ensure_forced_five_slices, fix_link_wont_launch, get_full_status, inject_hook_action,
-    install_headset_timing_module, install_patch_for_target, install_patch_for_target_with_q1_hz,
-    is_q1_root_missing, query_asw_enabled, quest3_render_height_for_width,
-    remove_patch_for_target, restart_link_service_action, set_asw_action, set_bitrate_action,
-    set_encode_width_action, set_hz_action, set_render_resolution_action, start_watcher_action,
-    stop_watcher_action, validate_q1_boot_for_target_hz, FullStatus, BITRATE_DEFAULT_MBPS,
-    BITRATE_MAX_MBPS, BITRATE_MIN_MBPS, Q3_ENCODE_WIDTH_DEFAULT, Q3_RENDER_WIDTH_MAX,
-    Q3_RENDER_WIDTH_MIN, Q3_RENDER_WIDTH_NATIVE, Q3_SAFE_HZ_CEILING,
+    active_link_hz, auto_reinstall_after_update, download_adb_action,
+    download_and_launch_queststack_action, ensure_forced_five_slices, fix_link_wont_launch,
+    get_full_status, inject_hook_action, install_headset_timing_module, install_patch_for_target,
+    install_patch_for_target_with_q1_hz, is_q1_root_missing, query_asw_enabled,
+    quest3_render_height_for_width, remove_patch_for_target, restart_link_service_action,
+    set_asw_action, set_bitrate_action, set_encode_width_action, set_hz_action,
+    set_render_resolution_action, start_watcher_action, stop_watcher_action,
+    validate_q1_boot_for_target_hz, FullStatus, BITRATE_DEFAULT_MBPS, BITRATE_MAX_MBPS,
+    BITRATE_MIN_MBPS, Q3_ENCODE_WIDTH_DEFAULT, Q3_RENDER_WIDTH_MAX, Q3_RENDER_WIDTH_MIN,
+    Q3_RENDER_WIDTH_NATIVE, Q3_SAFE_HZ_CEILING,
 };
 use crate::updater::{
     self, DownloadProgress, UpdateInfo,
@@ -445,6 +446,11 @@ enum BgEvent {
     ExportFinished(Result<PathBuf, String>),
     UpdateChecked(Result<UpdateInfo, String>),
     UpdateDownloaded(Result<PathBuf, String>),
+    AutoReinstallDone {
+        toast: Option<(bool, String)>,
+        logs: Vec<String>,
+        status: FullStatus,
+    },
 }
 
 pub struct UnLinkedApp {
@@ -524,6 +530,8 @@ impl UnLinkedApp {
         initial_mode: Option<TargetMode>,
         initial_advanced: bool,
         initial_ui_mode: Option<&str>,
+        post_update: bool,
+        restart_watcher: bool,
     ) -> Self {
         let is_light = is_windows_light_theme();
         set_palette_light(is_light);
@@ -618,7 +626,27 @@ impl UnLinkedApp {
         };
         app.spawn_refresh_status(&cc.egui_ctx);
         app.spawn_check_update(&cc.egui_ctx, true);
+        app.spawn_auto_reinstall(&cc.egui_ctx, post_update, restart_watcher);
         app
+    }
+
+    fn spawn_auto_reinstall(&self, ctx: &egui::Context, post_update: bool, restart_watcher: bool) {
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let asar = self.asar_path.clone();
+        let adb = self.adb_path.clone();
+        thread::spawn(move || {
+            let (toast, logs) = auto_reinstall_after_update(&asar, post_update, restart_watcher);
+            if toast.is_some() || !logs.is_empty() {
+                let status = get_full_status(&asar, adb.as_deref());
+                let _ = tx.send(BgEvent::AutoReinstallDone {
+                    toast,
+                    logs,
+                    status,
+                });
+                ctx.request_repaint();
+            }
+        });
     }
 
     fn headset_tex(&self, mode: TargetMode) -> Option<&TextureHandle> {
@@ -1010,6 +1038,17 @@ impl UnLinkedApp {
                             self.update_error = Some(e);
                             self.update_progress = None;
                         }
+                    }
+                }
+                BgEvent::AutoReinstallDone {
+                    toast,
+                    logs,
+                    status,
+                } => {
+                    self.append_log(&logs);
+                    self.status = Some(status);
+                    if let Some((ok, msg)) = toast {
+                        self.show_toast(ok, msg);
                     }
                 }
             }
@@ -2244,7 +2283,15 @@ impl UnLinkedApp {
                     ui.add_space(18.0);
                     if m3_filled_pill_btn(ui, "Restart & Install", 180.0, true).clicked() {
                         if let Some(ref p) = self.update_ready_path {
-                            match updater::spawn_self_replace_and_relaunch(p, &info.expected_sha256) {
+                            let restart_watcher = crate::hook::is_watcher_running();
+                            if restart_watcher {
+                                let _ = stop_watcher_action();
+                            }
+                            match updater::spawn_self_replace_and_relaunch(
+                                p,
+                                &info.expected_sha256,
+                                restart_watcher,
+                            ) {
                                 Ok(()) => std::process::exit(0),
                                 Err(e) => self.update_error = Some(e),
                             }
@@ -2922,6 +2969,8 @@ pub fn launch_native_gui(
     initial_mode: Option<TargetMode>,
     initial_advanced: bool,
     initial_ui_mode: Option<&str>,
+    post_update: bool,
+    restart_watcher: bool,
 ) -> i32 {
     let mut vp = egui::ViewportBuilder::default()
         .with_inner_size([WIN_W, WIN_H])
@@ -2958,6 +3007,8 @@ pub fn launch_native_gui(
                 initial_mode,
                 initial_advanced,
                 ui_mode_owned.as_deref(),
+                post_update,
+                restart_watcher,
             )))
         }),
     ) {

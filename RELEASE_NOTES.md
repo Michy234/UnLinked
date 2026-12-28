@@ -1,2 +1,2 @@
-- chore: removed controller prediction (LinkPred) completely for Beat Saber leaderboard safety
-- fix: automatically removes leftover LinkPred files on startup
+- fix: automatically re-applies the Meta Horizon Link patch after UnLinked or Link updates
+- fix: restarts the background watcher automatically after an in-app update

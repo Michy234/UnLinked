@@ -36,6 +36,8 @@ struct CliArgs {
     gui: bool,
     advanced: bool,
     ui_mode: Option<String>,
+    post_update: bool,
+    restart_watcher: bool,
     help: bool,
     version: bool,
     install: bool,
@@ -98,6 +100,8 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
         gui: false,
         advanced: false,
         ui_mode: None,
+        post_update: false,
+        restart_watcher: false,
         help: false,
         version: false,
         install: false,
@@ -136,6 +140,8 @@ fn parse_args(raw: &[String]) -> Result<CliArgs, String> {
             "-V" | "--version" => args.version = true,
             "--gui" => args.gui = true,
             "--advanced" => args.advanced = true,
+            "--post-update" => args.post_update = true,
+            "--restart-watcher" => args.restart_watcher = true,
             "--ui-mode" => {
                 let raw_m = parse_str_flag("--ui-mode", next())?;
                 let norm = match raw_m.trim().to_ascii_lowercase().as_str() {
@@ -298,8 +304,8 @@ OPTIONS:
       --restart-link-service Restart OVRService cleanly and re-enable High-Hz Mode if active
       --watch               Run elevated background watcher for OVRServer_x64.exe
       --stop-watch          Stop the running auto-inject watcher
-      --set-render-res <W>  Set Quest 3 Rendering Resolution width (auto or 2048-5408)
-      --set-encode-width <W> Set Quest 3 Encode Width (auto or 1600-4096) with H.264 5-slice locked
+      --set-render-res <W>  Set Quest 3 Rendering Resolution width (auto or 2784-5408)
+      --set-encode-width <W> Set Quest 3 Encode Width (auto or 2400-4128) with H.264 5-slice locked
       --set-bitrate <MBPS>  Set Quest 3 H.264 5-slice bitrate (100-300 Mbps)
       --set-asw <on|off>    Toggle Async Spacewarp (default off)
       --set-hz <HZ>         Set RefreshRate ({Q3_MIN_HZ}-{Q3_MAX_HZ}) and sync Quest 3 ADB props (auto scaling >207 Hz)
@@ -402,6 +408,8 @@ fn main() {
             args.target,
             args.advanced,
             args.ui_mode.as_deref(),
+            args.post_update,
+            args.restart_watcher,
         ));
     }
 

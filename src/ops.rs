@@ -2200,6 +2200,87 @@ pub fn cleanup_legacy_linkpred() {
     }
 }
 
+/// Automatically refreshes Meta Horizon Link's hook script, re-applies `app.asar` patches
+/// if Meta Horizon Link or an update reset them, re-extracts/re-injects `ovr_timing_hook.dll`,
+/// and restarts the background watcher after an OTA update.
+/// Returns a short toast summary (if anything changed) plus detailed log lines.
+pub fn auto_reinstall_after_update(
+    asar_path: &Path,
+    post_update: bool,
+    restart_watcher: bool,
+) -> (Option<(bool, String)>, Vec<String>) {
+    let mut logs = Vec::new();
+    let cfg = read_ui_hook_config();
+    if cfg.enabled_headsets.is_empty() {
+        return (None, logs);
+    }
+
+    let q3_enabled = cfg.enabled_headsets.iter().any(|h| h == "quest3");
+    let mut toast: Option<(bool, String)> = None;
+
+    // Always keep meta_link_hz_hook.js and unlinkedExePath synced to this exe.
+    crate::asar::sync_unlinked_exe_path_if_installed();
+    if q3_enabled {
+        // Refresh embedded ovr_timing_hook.dll (locked DLL while OVRServer runs is fine).
+        if let Err(e) = hook::extract_hook_dll() {
+            logs.push(format!("Note refreshing hook DLL: {e}"));
+        }
+    }
+
+    let asar_info = check_asar_status(asar_path);
+    let need_asar_patch = asar_info.exists && asar_info.unknown == 0 && asar_info.pending > 0;
+    let hk = hook::query_hook_status();
+    let need_inject = post_update
+        && q3_enabled
+        && hk.ovr_running
+        && hk.hook_loaded != Some(true);
+
+    if need_asar_patch {
+        logs.push(format!(
+            "Detected unpatched Meta Horizon Link ({}/{} pending); auto-reinstalling patch.",
+            asar_info.pending, asar_info.total
+        ));
+        let mut elev_ops = ElevatedOps {
+            asar_action: Some("patch".to_string()),
+            asar_path: Some(asar_path.to_string_lossy().to_string()),
+            inject_hook: q3_enabled && hk.ovr_running,
+            ..Default::default()
+        };
+        if !hk.ovr_running {
+            elev_ops.inject_hook = false;
+        }
+        match run_elevated_ops(&elev_ops) {
+            Ok(msgs) => {
+                logs.extend(msgs);
+                toast = Some((true, "Re-applied Meta Horizon Link patch".to_string()));
+            }
+            Err(e) => {
+                logs.push(format!("Auto-reinstall failed: {e}"));
+                toast = Some((false, "Could not auto-reinstall Link patch".to_string()));
+            }
+        }
+    } else if need_inject {
+        let (ok, msgs) = inject_hook_action();
+        logs.extend(msgs);
+        if ok && toast.is_none() {
+            toast = Some((true, "Re-enabled Quest 3 High-Hz hook".to_string()));
+        }
+    }
+
+    if restart_watcher && q3_enabled && !hook::is_watcher_running() {
+        let (ok, msgs) = start_watcher_action();
+        logs.extend(msgs);
+        if ok && toast.is_none() {
+            toast = Some((true, "Watcher restarted after update".to_string()));
+        }
+    }
+
+    if !logs.is_empty() {
+        logger::log_lines("AUTO_REINSTALL", &logs);
+    }
+    (toast, logs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

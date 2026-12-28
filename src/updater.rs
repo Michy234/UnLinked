@@ -496,7 +496,11 @@ pub fn download_and_verify_update(
 
 /// Spawns a hardened detached swap helper that waits for this PID to exit,
 /// backs up the current exe, swaps in `new_exe`, restores backup on failure, and relaunches.
-pub fn spawn_self_replace_and_relaunch(new_exe: &Path, expected_sha256: &str) -> Result<(), String> {
+pub fn spawn_self_replace_and_relaunch(
+    new_exe: &Path,
+    expected_sha256: &str,
+    restart_watcher: bool,
+) -> Result<(), String> {
     if !is_valid_x64_pe(new_exe).is_ok() {
         return Err("Update binary failed PE validation before swap.".to_string());
     }
@@ -527,10 +531,16 @@ pub fn spawn_self_replace_and_relaunch(new_exe: &Path, expected_sha256: &str) ->
     let cur = current_exe.to_string_lossy();
     let src = new_exe.to_string_lossy();
     let bak = bak_path.to_string_lossy();
+    let relaunch_args = if restart_watcher {
+        "--post-update --restart-watcher"
+    } else {
+        "--post-update"
+    };
 
     let script = format!(
         "@echo off\r\n\
         setlocal\r\n\
+        set RETRIES=0\r\n\
         :wait\r\n\
         tasklist /FI \"PID eq {pid}\" 2>NUL | find \"{pid}\" >NUL\r\n\
         if %ERRORLEVEL%==0 (\r\n\
@@ -538,13 +548,19 @@ pub fn spawn_self_replace_and_relaunch(new_exe: &Path, expected_sha256: &str) ->
           goto wait\r\n\
         )\r\n\
         copy /Y \"{cur}\" \"{bak}\" >NUL 2>&1\r\n\
+        :copytry\r\n\
         copy /Y \"{src}\" \"{cur}\" >NUL 2>&1\r\n\
         if errorlevel 1 (\r\n\
+          set /a RETRIES+=1\r\n\
+          if %RETRIES% LSS 5 (\r\n\
+            ping -n 2 127.0.0.1 >NUL\r\n\
+            goto copytry\r\n\
+          )\r\n\
           copy /Y \"{bak}\" \"{cur}\" >NUL 2>&1\r\n\
           exit /b 1\r\n\
         )\r\n\
         del /F /Q \"{src}\" >NUL 2>&1\r\n\
-        start \"\" \"{cur}\"\r\n\
+        start \"\" \"{cur}\" {relaunch_args}\r\n\
         del /F /Q \"%~f0\" >NUL 2>&1\r\n"
     );
     fs::write(&script_path, script)
