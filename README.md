@@ -36,7 +36,7 @@
 
 | Headset | Refresh Rates | What you need |
 | :--- | :--- | :--- |
-| **Meta Quest 1** (`monterey`) | 72 / 90 / 104 Hz | Root (Magisk), matching 90 Hz or 104 Hz boot image ([Discord `#community-methods`](https://discord.gg/6JSH88u2Rd)), USB |
+| **Meta Quest 1** (`monterey`) | 72 / 90 / 104 Hz | Root (Magisk — guided via [QuestStack](https://github.com/starseed12345/QuestStack)), matching 90 Hz or 104 Hz boot image ([Discord `#community-methods`](https://discord.gg/6JSH88u2Rd)), USB |
 | **Meta Quest Pro** (`seacliff`) | 72 – 180 Hz | Root (Magisk), [CreoleVR display overclock](https://github.com/CreoleVR/quest-pro-display-overclock) (`qp_refresh120` / `qp_refresh165`), USB |
 | **Meta Quest 3** (`eureka`) | 144 / 165 / 200 / 207 / 240 Hz + Custom | Admin rights for the PC hook, USB (**no root needed**) |
 
@@ -46,15 +46,14 @@ Quest 2 and Quest 3S aren't supported. If you don't have `adb.exe` installed, Un
 
 ## Quick Start
 
-1. Download and run `UnLinked.exe`.
-2. Pick your headset.
-3. Click **Install Patch**.
-   - **Quest 3:** click **Enable High-Hz Mode**, then choose your refresh rate inside **Meta Horizon Link → Devices → Graphics Preferences**.
-   - **Quest 1:** pick whether you want **90 Hz** or **104 Hz**. UnLinked checks your flashed boot image first and points you to `#community-methods` on Discord if it's stock or doesn't match.
-   - **Quest Pro:** install the headset timing module when prompted, reboot the headset, and choose your rate in Horizon Link.
-4. Prefer changing settings inside the UnLinked window instead of Horizon Link? Open **Options → UnLinked App UI (In-App)** from the top bar.
+1. Download and run `UnLinked.exe` (it follows your Windows light/dark theme and updates automatically from GitHub Releases).
+2. Pick your headset:
+   - **Quest 3:** setup runs automatically — UnLinked patches Meta Horizon Link, enables High-Hz Mode, and offers to turn on the **Watcher** so it stays active after restarts. Choose your refresh rate and tuning inside **Meta Horizon Link → Devices → Graphics Preferences**.
+   - **Quest 1:** pick **90 Hz** or **104 Hz**. UnLinked checks root first (and can download & open **QuestStack** if you aren't rooted yet), then verifies your boot image and points you to `#community-methods` on Discord if it's stock or doesn't match, then installs the patch and `q1_link_104hz` Magisk module.
+   - **Quest Pro:** click **Install Patch**, install the headset timing module when prompted, reboot the headset, and choose your rate in Horizon Link.
+3. Prefer changing Quest 3 settings inside the UnLinked window instead of Horizon Link? Open **Options** from the left sidebar and enable **In-App Control UI**.
 
-Running into a crash or bootloop? Check **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)** or click **Repair Link** at the bottom of the app.
+Running into a crash or bootloop? Check **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)** or open **Options → Repair Link**.
 
 ---
 
@@ -87,8 +86,8 @@ UnLinked.exe --watch                          :: Background watcher (OVRServer a
 UnLinked.exe --stop-watch                     :: Stop the background watcher
 UnLinked.exe --set-hz 165                     :: Set RefreshRate (60-240) and sync ADB props
 UnLinked.exe --reset-hz                       :: Clear RefreshRate override and scaling props
-UnLinked.exe --set-render-res 4128            :: Set render width (auto or 2048-5408)
-UnLinked.exe --set-encode-width 3104          :: Set encode width (auto or 1600-4096)
+UnLinked.exe --set-render-res 4128            :: Set render width (auto or 2784-5408)
+UnLinked.exe --set-encode-width 3104          :: Set encode width (auto or 2400-4128)
 UnLinked.exe --set-bitrate 200                :: Set H.264 5-slice bitrate (100-300 Mbps)
 UnLinked.exe --set-asw off                    :: Toggle Async Spacewarp (on / off)
 UnLinked.exe --diagnose                       :: Check latest OVRService log for bottlenecks
