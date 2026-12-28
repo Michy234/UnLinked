@@ -144,3 +144,13 @@ This tool is provided as-is with no warranty. Overclocking headset panels, injec
 > [!NOTE]
 > ### **Vibe-coded with Gemini Helium**
 > This project was vibe-coded with **Gemini Helium** and directed, tested, and maintained by **Michy234**.
+
+## Star History
+
+<a href="https://www.star-history.com/#Michy234/UnLinked&type=date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Michy234/UnLinked&amp;type=date&amp;theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Michy234/UnLinked&amp;type=date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Michy234/UnLinked&amp;type=date" />
+  </picture>
+</a>
